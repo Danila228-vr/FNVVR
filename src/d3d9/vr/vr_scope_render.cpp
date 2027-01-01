@@ -179,6 +179,7 @@ namespace dxvk {
 
 
   bool VrScopeRender::render(void* main) {
+    m_idle=0;
     m_imageReady = false;
 
     if (gameValue<uint8_t>(VrGame::MultiThreadedRendering)) {
@@ -281,6 +282,7 @@ namespace dxvk {
       return;
     }
 
+    m_idle=0;
     if (!prepareLensTarget(depthDesc))
       return;
 

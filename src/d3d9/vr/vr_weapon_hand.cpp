@@ -796,6 +796,51 @@ namespace dxvk {
   }
 
 
+  void VrWeaponHand::startBullet(uint8_t* shot,const uint8_t* actor) {
+    // AimProjectile runs before the first pick. Never resurrect a projectile
+    // after Create returns, as a hitscan hit may already have applied damage.
+    auto weapon=m_launch.weapon;
+    if (!weapon || !shot || m_launch.converted || actor!=player()
+     || !VrGameMemory::readable(uintptr_t(shot),VrGame::ShotTravelled+4)
+     || readField<uint8_t>(shot,VrGame::FormType)!=VrGame::FormTypeMissileProjectile
+     || readField<const uint8_t*>(shot,VrGame::ProjectileShooter)!=actor
+     || readField<const uint8_t*>(shot,VrGame::ShotWeapon)!=weapon
+     || readField<uint8_t>(shot,VrGame::ProjectileHasImpacted)
+     || readField<uintptr_t>(shot,VrGame::ProjectileImpacts)
+     || readField<float>(shot,VrGame::ShotTravelled)!=0) return;
+    auto base=readField<const uint8_t*>(shot,VrGame::RefBaseForm);
+    if (!base || !VrGameMemory::readable(uintptr_t(base),VrGame::ShotBaseRange+4)
+     || readField<uint8_t>(base,VrGame::FormType)!=0x33) return;
+    auto& flags=field<uint32_t>(shot,VrGame::ShotFlags);
+    auto& speed=field<float>(shot,VrGame::ProjectileSpeedMult);
+    if (m_launch.flight.begin(readField<uint8_t>(weapon,VrGame::WeaponAnimationType),
+        readField<uint8_t>(weapon,VrGame::WeaponNumProjectiles),
+        readField<uint16_t>(base,VrGame::ShotBaseKind),readField<uint16_t>(base,VrGame::ShotBaseFlags),
+        flags,readField<float>(base,VrGame::ShotBaseGravity),
+        readField<float>(base,VrGame::ShotBaseSpeed),speed)) {
+      flags&=~1u;
+      speed=m_launch.flight.initial;
+      m_launch.converted=shot;
+    }
+  }
+
+  namespace {
+    bool shotImpact(const uint8_t* shot,uint32_t id,const VrGameCameraPose& scope) {
+      auto impact=readField<const uint8_t*>(shot,VrGame::ProjectileImpacts);
+      if (!impact || !VrGameMemory::readable(uintptr_t(impact),4+sizeof(VrVector3))) return false;
+      auto pos=readVector(impact,4);
+      auto delta=vrShotInScope(scope,pos);
+      auto ref=readField<const uint8_t*>(impact,0);
+      uint32_t target=ref && VrGameMemory::readable(uintptr_t(ref),VrGame::FormId+4)
+        ? readField<uint32_t>(ref,VrGame::FormId) : 0;
+      if (!std::isfinite(delta.x+delta.y+delta.z)) return false;
+      Logger::info(str::format("VR: impact id=",id," ref=",target,
+        " reticle cm(right,up)=",100.f*delta.x,",",100.f*delta.y,
+        " depth m=",delta.z," radial cm=",100.f*std::hypot(delta.x,delta.y)));
+      return true;
+    }
+  }
+
   void VrWeaponHand::sampleShots() {
     using Lookup = uint8_t* (__cdecl*)(uint32_t);
     for (auto& trace : m_traces) {
@@ -808,33 +853,32 @@ namespace dxvk {
        || readField<uint8_t>(shot,VrGame::FormType)!=VrGame::FormTypeMissileProjectile
        || readField<uint32_t>(shot,VrGame::FormId)!=trace.id
        || readField<const uint8_t*>(shot,VrGame::ProjectileShooter)!=player()) {
-        Logger::info(str::format("VR: flight id=",trace.id," lost after frames=",trace.frame));
+        if (trace.report) Logger::info(str::format("VR: flight id=",trace.id," lost after frames=",trace.frame));
         trace.id=0;
         continue;
       }
       ++trace.frame;
       bool hit=readField<uint8_t>(shot,VrGame::ProjectileHasImpacted)!=0;
-      bool timeout=trace.frame>=120;
-      if (!hit && !timeout && (trace.frame & (trace.frame-1))) continue;
-
-      auto pos=readVector(shot,VrGame::RefLocation);
-      uint32_t targetId=0;
-      const char* event=timeout ? "timeout" : "sample";
-      if (hit) {
-        event="impacted-last-position";
-        auto impact=readField<const uint8_t*>(shot,VrGame::ProjectileImpacts);
-        // ImpactData begins with a 32-bit reference followed by world position.
-        if (impact && VrGameMemory::readable(uintptr_t(impact),4+sizeof(VrVector3))) {
-          event="impact";
-          pos=readVector(impact,4);
-          auto ref=readField<const uint8_t*>(impact,0);
-          if (ref && VrGameMemory::readable(uintptr_t(ref),VrGame::FormId+4))
-            targetId=readField<uint32_t>(ref,VrGame::FormId);
-        }
+      bool timeout=trace.frame>=720;
+      if (readField<uintptr_t>(shot,VrGame::ProjectileImpacts)) {
+        if (trace.report) shotImpact(shot,trace.id,trace.scope);
+        trace.id=0;
+        continue;
       }
-      auto offset=vrShotInScope(trace.scope,pos);
-      Logger::info(str::format("VR: flight id=",trace.id," frame=",trace.frame," ",event,
-        " scope m(right,up,forward)=",offset.x,",",offset.y,",",offset.z," ref=",targetId));
+      if (!hit && !timeout && trace.flight.initial>0) {
+        if ((readField<uint32_t>(shot,VrGame::ShotFlags)&(1u|32u|512u)) ||
+            !trace.flight.advance(readField<float>(shot,VrGame::ShotTravelled),
+                                  field<float>(shot,VrGame::ProjectileSpeedMult)))
+          trace.flight={};
+      }
+      if (!trace.report && !trace.flight.initial) { trace.id=0; continue; }
+      if (!hit && !timeout && (trace.frame & (trace.frame-1))) continue;
+      if (trace.report) {
+        auto offset=vrShotInScope(trace.scope,readVector(shot,VrGame::RefLocation));
+        Logger::info(str::format("VR: flight id=",trace.id," frame=",trace.frame,
+          hit ? " no-contact-data" : timeout ? " timeout" : " sample",
+          " scope m(right,up,forward)=",offset.x,",",offset.y,",",offset.z));
+      }
       if (hit || timeout) trace.id=0;
     }
   }
@@ -1010,11 +1054,17 @@ namespace dxvk {
       auto& hand = *g_weaponHand;
       auto actor=static_cast<uint8_t*>(shooter);
       auto equipped=hand.weaponForm(actor);
-      bool single=equipped && equipped==weapon && vrPrecisionShot(
-        readField<uint8_t>(equipped,VrGame::WeaponAnimationType),
-        readField<uint8_t>(equipped,VrGame::WeaponNumProjectiles));
-      scoped=hand.m_scopesEnabled && hand.m_hasScopeLens && hand.m_scopeKind==VrOpticKind::Scope
-          && hand.m_scopeForm==weapon && hand.m_sights.take(weapon,muzzle,single,sight,latched);
+      const bool match=equipped && equipped==weapon;
+      const int type=match ? readField<uint8_t>(equipped,VrGame::WeaponAnimationType) : 0;
+      const unsigned pellets=match ? readField<uint8_t>(equipped,VrGame::WeaponNumProjectiles) : 0;
+      bool single=vrPrecisionShot(type,pellets);
+      // Animation rebuilds clear m_hasScopeLens while assembling the next
+      // pose. Trust the matching trigger snapshot across that gap, but never
+      // carry a free-running shot across a disappeared lens or a weapon swap.
+      bool currentLens=hand.m_hasScopeLens && hand.m_scopeKind==VrOpticKind::Scope
+                    && hand.m_scopeForm==weapon;
+      scoped=hand.m_scopesEnabled && match &&
+        hand.m_sights.take(weapon,muzzle,single,sight,latched,currentLens);
       direction=hand.m_aimDirection;
       if (scoped) {
         muzzle=sight.position;
@@ -1024,7 +1074,7 @@ namespace dxvk {
         direction=line.converge(sightDistance(actor,muzzle+line.offset,line.axis));
         iron=true;
       }
-      precise=single && scoped;
+      precise=vrScopedPrecision(scoped,type,pellets);
       VrHeadAngles aim=vrComputeAimAngles(direction);
       if (precise) {
         // Remove both sources of spread before the engine runs its pick.
@@ -1052,8 +1102,14 @@ namespace dxvk {
     // Create returns
     auto* owner = g_weaponHand;
     bool previous = owner && owner->m_handAimedShot;
+    Launch savedLaunch=owner ? owner->m_launch : Launch{};
+    Launch launch;
     VrHeadAngles saved = owner ? owner->m_launchAngles : VrHeadAngles{};
     if (owner) {
+      owner->m_launch={};
+      if (handAimed && !thrown && owner->m_physicalBullets && weapon
+       && weapon==owner->weaponForm(static_cast<uint8_t*>(shooter)))
+        owner->m_launch.weapon=static_cast<uint8_t*>(weapon);
       owner->m_handAimedShot = handAimed;
       owner->m_launchAngles = {heading,pitch};
     }
@@ -1079,6 +1135,8 @@ namespace dxvk {
     } else create();
 
     if (owner && owner==g_weaponHand) {
+      launch=owner->m_launch;
+      owner->m_launch=savedLaunch;
       owner->m_handAimedShot = previous;
       owner->m_launchAngles = saved;
     }
@@ -1102,7 +1160,7 @@ namespace dxvk {
         };
         hand.m_recoil.fire(form, data, hand.m_twoHanded || hand.m_braced);
         auto shot = static_cast<uint8_t*>(result);
-        if ((precise || scoped || hand.m_ballisticLogs < 48)
+        if ((launch.converted==shot || scoped || hand.m_ballisticLogs < 48)
          && VrGameMemory::readable(uintptr_t(shot),VrGame::ShotTravelled+sizeof(float))
          && readField<uint8_t>(shot,VrGame::FormType)==VrGame::FormTypeMissileProjectile
          && readField<void*>(shot,VrGame::ProjectileShooter)==shooter
@@ -1123,27 +1181,27 @@ namespace dxvk {
             if (aligned) writeVector(shot,VrGame::ShotMovement,movement);
             if (scoped && data.type==WeaponTypeRifle && data.pellets==1 && std::isfinite(old))
               range=vrScopedTravel(old,kind,flags);
-            if (hand.m_ballisticLogs < 48) {
-              ++hand.m_ballisticLogs;
-              auto id=readField<uint32_t>(shot,VrGame::FormId);
-              if (scoped && id) {
-                static const bool lookup=VrGameMemory::matchesUnlessRewritten(
-                  VrGame::FormById,VrGame::FormByIdPrologue,sizeof(VrGame::FormByIdPrologue));
-                if (lookup) {
-                  for (auto& trace : hand.m_traces) {
-                    if (trace.id) continue;
-                    trace={id,uintptr_t(shot),sight,0};
-                    auto pos=vrShotInScope(trace.scope,readVector(shot,VrGame::RefLocation));
-                    Logger::info(str::format("VR: flight id=",id," spawn scope m(right,up,forward)=",
-                      pos.x,",",pos.y,",",pos.z));
-                    break;
-                  }
-                }
+            const bool converted=launch.converted==shot && !(flightFlags&1u);
+            const auto id=readField<uint32_t>(shot,VrGame::FormId);
+            // Capture hitscan contacts immediately. The engine can free the
+            // reference before the next stereo pair. Sample later shots sparsely.
+            bool report=scoped && (hand.m_scopeImpacts++<64 || !(hand.m_scopeImpacts%32));
+            bool impact=report && shotImpact(shot,id,sight);
+            if ((converted || report) && id && !impact) {
+              static const bool lookup=VrGameMemory::matchesUnlessRewritten(
+                VrGame::FormById,VrGame::FormByIdPrologue,sizeof(VrGame::FormByIdPrologue));
+              if (lookup) for (auto& trace:hand.m_traces) {
+                if (trace.id) continue;
+                trace={id,uintptr_t(shot),sight,0,report,converted ? launch.flight : VrBulletFlight{}};
+                break;
               }
+            }
+            if (hand.m_ballisticLogs < 48 || report) {
+              ++hand.m_ballisticLogs;
               Logger::info(str::format("VR: launch scoped=", int(scoped),
                 " id=",id," kind=",unsigned(kind)," baseFlags=",unsigned(flags),
                 " weaponType=",int(data.type)," pellets=",unsigned(data.pellets),
-                " hitscan=",flightFlags&1u," iron=",int(iron)," aligned=",int(aligned),
+                " hitscan=",flightFlags&1u," physical=",int(converted)," iron=",int(iron)," aligned=",int(aligned),
                 " movement before=",before.x,",",before.y,",",before.z,
                 " after=",movement.x,",",movement.y,",",movement.z,
                 " range m(base,created,final)=",readField<float>(base,VrGame::ShotBaseRange)/VrGameUnitsPerMetre,
@@ -1399,6 +1457,8 @@ namespace dxvk {
     // The weapon drawn in the hand already sways with the wobble, and the
     // spread is applied once when the shot is aimed.
     if (g_weaponHand && g_weaponHand->m_handAimedShot) {
+      if (g_weaponHand->m_launch.weapon)
+        g_weaponHand->startBullet(static_cast<uint8_t*>(projectile),player);
       // AimProjectile may have already recomputed angles before this call.
       // Set its outputs explicitly, with spread already included exactly once.
       if (heading && pitch && !g_weaponHand->m_throwing

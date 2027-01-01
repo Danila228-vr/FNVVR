@@ -335,6 +335,7 @@ namespace dxvk {
      * \param [in] enabled Whether scopes show the world on a lens
      */
     void setScopesEnabled(bool enabled);
+    void setPhysicalBullets(bool enabled);
 
     /**
      * \brief Tells whether eye-tracked foveation can be turned on
@@ -668,6 +669,7 @@ namespace dxvk {
     // The world seen through the scope, on its lens
     std::unique_ptr<VrScopeRender> m_scopeRender;
     bool m_scopesEnabled = true;
+    std::chrono::steady_clock::time_point m_lastSightFrame={};
     bool m_scopeVisible = false;
     // The camera's screen: its picture every other frame, the shutter held by the trigger
     bool m_screenShown = false;

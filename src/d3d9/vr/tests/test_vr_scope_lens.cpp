@@ -612,3 +612,30 @@ TEST_CASE(scope_launch_uses_rendered_muzzle_and_rejects_stale_poses) {
   CHECK(!shot.closeTo(camera.position + camera.right*30.f));
   CHECK(!shot.closeTo({NAN,0,0}));
 }
+
+TEST_CASE(scope_crop_unions_both_eyes_and_preserves_centre) {
+  auto lens=northLens();
+  auto full=vrComputeScopeArea(1920,1080,512);
+  VrScopeCrop crop;
+  CHECK(crop.pixels(full).left==full.left);
+  crop.include(lens,eyeAt({1.f,-60.f,0}));
+  auto a=crop.pixels(full);
+  crop.include(lens,eyeAt({-1.f,-60.f,0}));
+  auto both=crop.pixels(full);
+  CHECK(both.left==a.left && both.right>a.right);
+  CHECK(both.left>full.left && both.right<full.right);
+  CHECK(both.top>full.top && both.bottom<full.bottom);
+  CHECK(both.left<960 && both.right>960 && both.top<540 && both.bottom>540);
+  crop.include(lens,eyeAt({0,-1.f,0}));
+  auto close=crop.pixels(full);
+  CHECK(close.left==full.left && close.right==full.right);
+}
+
+TEST_CASE(scope_crop_rejects_empty_corner_of_round_aperture) {
+  auto lens=northLens();
+  float extent=10*lens.apparentTangent+1.85f;
+  auto pose=eyeAt({extent,-10,extent});
+  CHECK(!vrScopeLensShowsImage(lens,pose,wideFov()));
+  lens.rectangular=true;
+  CHECK(vrScopeLensShowsImage(lens,pose,wideFov()));
+}

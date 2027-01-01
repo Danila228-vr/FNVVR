@@ -96,10 +96,15 @@ float volumeAO(float3 cell, float3 n) {
     float3 u = normalize(cross(helper,n));
     float3 v = cross(n,u);
     float occ = 0;
+    // Bring the innermost taps closer on upward-facing receivers so
+    // feet, legs and narrow supports meet the floor in the near field.
+    float floorWeight=smoothstep(0.55,0.95,n.z);
+    float3 inner=cell+n*(1.65-0.30*floorWeight);
+    float innerRadius=1.5-0.42*floorWeight;
     [unroll] for (int i=0; i<DIRECTIONS; ++i) {
         float phi = (i+0.25)*(6.28318530718/DIRECTIONS);
         float3 across = cos(phi)*u + sin(phi)*v;
-        float3 a = cell + n*1.65 + across*1.5;
+        float3 a = inner + across*innerRadius;
         float3 b = cell + n*2.35 + across*2.75;
         float3 c = cell + n*3.00 + across*4.0;
         float first = tex3Dlod(occupancy,float4(a*eyeCell.w,0)).r;
@@ -160,9 +165,11 @@ float4 WorldAO(float2 coord : TEXCOORD0) : COLOR0 {
     n *= (dot(n,p)>0 ? -1.0 : 1.0) * rsqrt(n2);
 
     float occ = 0;
-    [branch] if (aoFade.w!=1) occ = contacts(uv,p,n,footprint);
-
     float continuity=1.0-smoothstep(1.0,2.0,max(jumps.x,jumps.y)/limit);
+    // A disconnected sample along both axes is typically a cutout. Leave
+    // one-sided corners alone so a wall still grounds nearby props.
+    float connected=1.0-smoothstep(1.0,2.0,min(jumps.x,jumps.y)/limit);
+    [branch] if (aoFade.w!=1 && connected>0) occ = contacts(uv,p,n,footprint)*connected;
     [branch] if (aoFade.w!=2 && continuity>0) {
         float3 wn = normalize(toWorld(n));
         // Radial blend about the stereo midpoint, independent of grid snaps.

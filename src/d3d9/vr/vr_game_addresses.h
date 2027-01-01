@@ -358,6 +358,8 @@ namespace dxvk {
     constexpr uintptr_t ShotYaw              = 0x2C;
     constexpr uintptr_t ShotBaseFlags        = 0x60;
     constexpr uintptr_t ShotBaseKind         = 0x62;
+    constexpr uintptr_t ShotBaseGravity      = 0x64;
+    constexpr uintptr_t ShotBaseSpeed        = 0x68;
     constexpr uintptr_t ShotBaseRange        = 0x6C;
     constexpr uintptr_t RefProjectileNodeSlot = 0x20C;
 

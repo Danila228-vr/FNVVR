@@ -23,7 +23,7 @@ namespace dxvk {
     bool moved = pitch != oldPitch || n != side || base.x != origin.x || base.y != origin.y || base.z != origin.z;
     origin = base;
     side = n;
-    if (clear) { occupied=0; density.assign(n*n*n, 0); }
+    if (clear) { geometryVersion=0; actorCells.clear(); occupied=0; density.assign(n*n*n, 0); }
     return moved;
   }
 
@@ -84,7 +84,10 @@ namespace dxvk {
           float d = std::sqrt(dx*dx+dy*dy+dz*dz);
           auto& v = density[index(x,y,z)];
           auto value=uint8_t(255*std::clamp(r+.5f-d, 0.f, 1.f));
-          occupied += !v && value;
+          if (!v && value) {
+            actorCells.push_back(index(x,y,z));
+            ++occupied;
+          }
           v = std::max(v, value);
         }
   }

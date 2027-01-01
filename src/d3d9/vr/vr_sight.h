@@ -39,11 +39,11 @@ namespace dxvk {
       held=down;
     }
 
-    bool take(const void* form,VrVector3 muzzle,bool single,VrGameCameraPose& pose,bool& latched) {
+    bool take(const void* form,VrVector3 muzzle,bool single,VrGameCameraPose& pose,bool& latched,bool currentLens=true) {
       latched=single && pending.accepts(form,muzzle);
       Frame chosen=latched ? pending : displayed;
       pending={};
-      if (!chosen.accepts(form,muzzle)) return false;
+      if ((!currentLens && !latched) || !chosen.accepts(form,muzzle)) return false;
       pose=chosen.pose;
       return true;
     }
@@ -53,6 +53,45 @@ namespace dxvk {
   inline bool vrPrecisionShot(int type,unsigned pellets) {
     return type>=3 && type<=8 && pellets==1;
   }
+
+  inline bool vrScopedPrecision(bool scoped,int type,unsigned pellets) {
+    return scoped && vrPrecisionShot(type,pellets);
+  }
+
+  // Optional flight for the player's normal hitscan firearms. Never change
+  // a shared BGSProjectile. Already simulated bullets (including Real Lead),
+  // energy weapons, thrown objects, scripted rounds and explosives stay native.
+  struct VrBulletFlight {
+    float initial=0, applied=0, drag=0;
+    bool begin(unsigned type,unsigned count,unsigned kind,unsigned baseFlags,
+               unsigned runtime,float gravity,float speed,float multiplier) {
+      if (!(type==3 || type==5 || type==6 || type==8) || count!=1 || kind!=1
+       || !(baseFlags&1u) || !(runtime&1u) || (baseFlags&(2u|4u|16u|64u|1024u))
+       || (runtime&(8u|32u|512u|4096u|8192u|131072u|1048576u))
+       || gravity!=0 || !(speed>0 && std::isfinite(speed) &&
+            multiplier>0 && std::isfinite(multiplier))) return false;
+      // Use the weapon data where meaningful, bounding extreme sentinel
+      // speeds used by instantaneous shots. Units are game units per second.
+      float v=speed*multiplier/VrGameUnitsPerMetre;
+      if (!(std::isfinite(v) && v>0)) return false;
+      float limit=type==3 ? 380.f : type==8 ? 660.f : 860.f;
+      initial=std::clamp(v,limit*.62f,limit)*VrGameUnitsPerMetre/speed;
+      if (!(initial>=.001f && initial<=100.f)) { initial=0; return false; }
+      applied=initial;
+      drag=type==3 ? .0012f : .00055f;
+      return true;
+    }
+
+    // Integrate speed against travel, independent of render frequency.
+    // Yield to other plugins that take over the multiplier mid-flight.
+    bool advance(float travelled,float& multiplier) {
+      if (!(initial>0 && multiplier==applied && travelled>=0 && std::isfinite(travelled)))
+        return false;
+      applied=initial*std::max(.45f,std::exp(-drag*travelled/VrGameUnitsPerMetre));
+      multiplier=applied;
+      return true;
+    }
+  };
 
   // The actual missile direction is separate from the reference angles.
   // Keep the native vector magnitude. Never restart a stationary or spent round.

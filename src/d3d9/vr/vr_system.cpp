@@ -235,6 +235,7 @@ namespace dxvk {
       0.0f), vrPipBoyStepToAngle(VrPipBoyAngleSteps - 1));
     options.manualReload    = config.getOption<bool>("d3d9.vrManualReload", options.manualReload);
     options.physicalSneak   = config.getOption<bool>("d3d9.vrPhysicalSneak", options.physicalSneak);
+    options.physicalBullets = config.getOption<bool>("d3d9.vrPhysicalBullets", options.physicalBullets);
     options.scopeLens       = config.getOption<bool>("d3d9.vrScopes", options.scopeLens);
     options.roomscale       = config.getOption<bool>("d3d9.vrRoomscale", options.roomscale);
     options.foveation       = config.getOption<bool>("d3d9.vrFoveation", options.foveation);
@@ -331,6 +332,7 @@ namespace dxvk {
     g_vrSystem->m_asyncSubmit = config.getOption<bool>("d3d9.vrAsyncSubmit", false);
     g_vrSystem->m_occlusionCulling = config.getOption<bool>("d3d9.vrOcclusionCulling", true);
     g_vrSystem->m_scopes = options.scopeLens;
+    g_vrSystem->m_physicalBullets = options.physicalBullets;
     g_vrSystem->m_roomscale = options.roomscale;
     g_vrSystem->m_foveation = options.foveation;
     g_vrSystem->m_graphics = options.graphics;
@@ -447,6 +449,7 @@ namespace dxvk {
     m_manualReload = options.manualReload;
     m_sneakConfig.physical = options.physicalSneak;
     m_scopes = options.scopeLens;
+    m_physicalBullets = options.physicalBullets;
     m_roomscale = options.roomscale;
     m_foveation = options.foveation;
     m_graphics = options.graphics;
@@ -455,6 +458,7 @@ namespace dxvk {
 
     if (m_stereoRenderer) {
       m_stereoRenderer->setScopesEnabled(m_scopes);
+      m_stereoRenderer->setPhysicalBullets(m_physicalBullets);
       m_stereoRenderer->setRoomscale(m_roomscale);
       m_stereoRenderer->setFoveationEnabled(m_foveation);
       m_stereoRenderer->setGraphics(m_graphics);
@@ -532,6 +536,7 @@ namespace dxvk {
       m_stereoRenderer->setPipBoyTouch(m_pipBoyTouch);
       m_stereoRenderer->setMinigamesEnabled(m_immersiveMinigames);
       m_stereoRenderer->setScopesEnabled(m_scopes);
+      m_stereoRenderer->setPhysicalBullets(m_physicalBullets);
       m_stereoRenderer->setManualReload(m_manualReload);
       m_stereoRenderer->setRevolverFlickAngle(m_revolverFlickAngle);
       m_stereoRenderer->setRoomscale(m_roomscale);

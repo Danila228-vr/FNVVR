@@ -294,6 +294,29 @@ namespace dxvk {
   }
 
 
+  void VrScopeCrop::include(const VrScopeLens& lens,const VrGameCameraPose& eye) {
+    if (lens.kind!=VrOpticKind::Scope) return;
+    auto delta=lens.eyepiece.position-eye.position;
+    float depth=vrDot(delta,lens.eyepiece.forward);
+    if (!(depth>.01f && lens.apparentTangent>0)) return;
+    float scale=.5f/(depth*lens.apparentTangent);
+    float x=vrDot(delta,lens.eyepiece.right),y=-vrDot(delta,lens.eyepiece.up);
+    left=std::min(left,.5f+scale*(x-lens.halfWidth));
+    right=std::max(right,.5f+scale*(x+lens.halfWidth));
+    top=std::min(top,.5f+scale*(y-lens.halfHeight));
+    bottom=std::max(bottom,.5f+scale*(y+lens.halfHeight));
+  }
+
+  VrScopeArea VrScopeCrop::pixels(VrScopeArea image) const {
+    // Keep an extra border for filtering. Projection and reticle remain full size.
+    if (!(left<right && top<bottom)) return image;
+    float w=float(image.right-image.left),h=float(image.bottom-image.top);
+    return {image.left+uint32_t(std::clamp(std::floor(w*left)-16.f,0.f,w)),
+            image.top+uint32_t(std::clamp(std::floor(h*top)-16.f,0.f,h)),
+            image.left+uint32_t(std::clamp(std::ceil(w*right)+16.f,0.f,w)),
+            image.top+uint32_t(std::clamp(std::ceil(h*bottom)+16.f,0.f,h))};
+  }
+
   bool vrScopeCentreVisible(const VrScopeLens& lens, const VrGameCameraPose& eye) {
     if (lens.kind != VrOpticKind::Scope || !(lens.halfWidth > 0 && lens.halfHeight > 0))
       return false;
@@ -345,6 +368,12 @@ namespace dxvk {
     float centreAcross = vrDot(fromEye, lens.eyepiece.right) / depth;
     float centreUp     = vrDot(fromEye, lens.eyepiece.up) / depth;
 
+    if (!lens.rectangular && lens.halfWidth>0 && lens.halfHeight>0) {
+      // Nearest point of the image square to the actual elliptical aperture.
+      float x=std::max(0.f,std::abs(centreAcross)-lens.apparentTangent)*depth/lens.halfWidth;
+      float y=std::max(0.f,std::abs(centreUp)-lens.apparentTangent)*depth/lens.halfHeight;
+      return x*x+y*y<1;
+    }
     return std::abs(centreAcross) - lens.halfWidth / depth < lens.apparentTangent
         && std::abs(centreUp) - lens.halfHeight / depth < lens.apparentTangent;
   }

@@ -99,6 +99,13 @@ namespace dxvk {
     uint32_t bottom = 0;
   };
 
+  // Conservative union of the image coordinates sampled through both lenses.
+  struct VrScopeCrop {
+    float left=1, top=1, right=0, bottom=0;
+    void include(const VrScopeLens& lens,const VrGameCameraPose& eye);
+    VrScopeArea pixels(VrScopeArea image) const;
+  };
+
   /**
    * \brief A part of an eye's image, each side from 0 to 1
    */

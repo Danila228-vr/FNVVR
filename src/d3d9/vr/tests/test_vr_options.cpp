@@ -352,3 +352,14 @@ TEST_CASE(graphics_distances_in_ten_percentage_point_steps) {
   CHECK_NEAR(o.graphics.distance(VrGraphics::SunDistance),1.f,1e-5);
   CHECK_NEAR(o.graphics.distance(VrGraphics::AoDistance),.8f,1e-5);
 }
+
+TEST_CASE(physical_bullets_are_optional_and_persist) {
+  VrOptions a,b;
+  CHECK(!a.physicalBullets);
+  vrParseOptions("[VR]\nPhysicalBullets=1\n",a);
+  CHECK(a.physicalBullets);
+  vrParseOptions(vrFormatOptions(a),b);
+  CHECK(b.physicalBullets);
+  vrParseOptions("PhysicalBullets=0",b);
+  CHECK(!b.physicalBullets);
+}

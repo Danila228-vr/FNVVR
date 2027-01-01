@@ -50,6 +50,7 @@ namespace dxvk {
     VrShotPulse pulse;
     bool longGun = false;
     bool unsupported = false, rapid = false;
+    float burst = 0, interval = 0, sinceShot = 1;
     uint32_t sequence = 0x7f4a7c15u;
     unsigned remaining = 0;
 
@@ -83,7 +84,13 @@ namespace dxvk {
       if (launcher) drive *= 1.15f;
       if (d.pellets > 1 && !energy) drive *= 1.17f;
       float cycle = d.automatic ? std::min(1.f, std::sqrt(6.f / rate)) : 1.f;
-      float kick = drive * bounded(inertia, 0.55f, 1.5f) * cycle;
+      // Accumulate between actual shots, independent of headset refresh.
+      // No extra rise for the first shot or a detached single tap.
+      bool chain=d.automatic && rapid && sinceShot<=std::min(.34f,1.8f/rate+.025f);
+      burst=chain ? std::min(1.f,burst+.19f) : 0.f;
+      interval=1.f/rate;
+      sinceShot=0;
+      float kick = drive * bounded(inertia, 0.55f, 1.5f) * cycle * (1.f+.42f*burst);
       omega = bounded(28.f - 7.f * power + (d.automatic ? rate * .65f : 0), 15, 42);
       float rise = (pistol ? 6.4f : heavy ? 2.5f : 5.4f) * kick;
       longGun=!pistol;
@@ -97,6 +104,7 @@ namespace dxvk {
       // Local axes follow the grip, including cant. No camera shake.
       sequence = sequence * 1664525u + 1013904223u;
       float side = float(sequence >> 8) / 8388608.f - 1.f;
+      side=side*(1.f+.45f*burst);
       float radians = rise * 0.017453293f;
       pitch.impulse(radians, omega);
       yaw.impulse(radians * 0.16f * side, omega);
@@ -116,6 +124,10 @@ namespace dxvk {
         return {};
       }
       remaining = 0;
+      float elapsed=std::max(dt,0.f);
+      sinceShot+=elapsed;
+      float decay=std::clamp(sinceShot-interval,0.f,elapsed);
+      if (burst>0) burst=std::max(0.f,burst-decay*2.f);
       VrShotPulse out = pulse;
       pulse = {};
       // A missed display interval must not consume the entire visible kick.

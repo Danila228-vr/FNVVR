@@ -364,3 +364,39 @@ TEST_CASE(ao_region_cache_accepts_only_complete_reads) {
   CHECK(!r.covers(UINTPTR_MAX-2,16));
   CHECK(!VrGameMemory::ReadRegion{}.covers(10,4));
 }
+
+TEST_CASE(ao_incremental_double_buffer_matches_rebuilding_after_actor_motion) {
+  VrAoShape wall;
+  VrAoGrid shown;
+  VrAoBatch b;
+  b.shapes.push_back(&wall);
+  wall.triangles={{-34,-34,0},{34,-34,0},{0,34,0}};
+  b.version=1;
+  for (int i=0;i<12;++i) {
+    b.grid.begin({},512,0,false);
+    b.bones.clear();
+    if (i<7) b.bones.push_back({{float(i%3)*15.f,0,7},{0,0,3},7,4});
+    if (i==10) { b.shapes.clear(); ++b.version; }
+    b.run(shown);
+    VrAoGrid reference;
+    reference.begin({},512);
+    if (!b.shapes.empty()) reference.stamp(wall.cells);
+    for (auto joint:b.bones) {
+      reference.sphere(joint.joint,joint.radius);
+      reference.limb(joint.parent,joint.joint,joint.link);
+    }
+    CHECK(reference.density==b.grid.density);
+    CHECK(b.changed==(reference.density!=shown.density));
+    CHECK(b.filled==reference.occupied);
+    std::swap(shown,b.grid);
+  }
+}
+
+TEST_CASE(ao_pacing_never_starves_or_delays_a_critical_refresh) {
+  VrLightingBudget b;
+  CHECK(!b.schedule(true,false,true));
+  CHECK(b.schedule(true,false,true));
+  CHECK(b.schedule(true,true,true));
+  CHECK(!b.schedule(false,false,true));
+  CHECK(b.schedule(true,false,false));
+}

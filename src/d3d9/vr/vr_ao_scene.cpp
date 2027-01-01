@@ -23,7 +23,8 @@ namespace dxvk {
         name+=2;
         if (!std::strcmp(name,"Foot") || !std::strcmp(name,"Calf")) return 5;
         if (!std::strcmp(name,"Thigh")) return 6;
-        if (!std::strcmp(name,"Hand") || !std::strcmp(name,"Forearm")
+        if (!std::strcmp(name,"Toe0")) return 3.5f;
+      if (!std::strcmp(name,"Hand") || !std::strcmp(name,"Forearm")
          || !std::strcmp(name,"UpperArm")) return 4;
       }
       return 0;
@@ -62,14 +63,22 @@ namespace dxvk {
     // Always read actors and moving objects fresh. Never follow cached pointers.
     // Slow volume already runs at a lower frequency. Inspect it every
     // second snapshot, always immediately on shifts and new cell groups.
-    bool rescan=batch.moved || m_incomplete || m_cache.empty() || m_scan%(farEnd>0 ? 2u : 6u)==0;
+    bool rescan=batch.moved || m_incomplete || reset;
+    unsigned period=farEnd>0 ? 2u : 6u;
+    unsigned groupIndex=0;
     ++m_scan;
     m_incomplete=false;
     m_reusedGroups.clear();
     m_liveGroups.clear();
     stats.groups=vrVisitCells(farEnd<=0,[&](uintptr_t node,bool fixed){
-      if (fixed) m_liveGroups.insert(node);
-      if (fixed && !rescan && m_knownGroups.count(node)) {
+      // Spread the periodic refresh across groups, including empty rooms.
+      // New groups and streamed changes to child arrays bypass this schedule.
+      auto count=fixed ? vrMeshRead<uint16_t>(node,VrGame::NodeChildCount) : 0u;
+      auto children=fixed ? vrMeshRead<uintptr_t>(node,VrGame::NodeChildren) : 0;
+      if (fixed) m_liveGroups[node]={children,count};
+      auto prev=m_knownGroups.find(node);
+      if (fixed && (++groupIndex%period)!=m_scan%period && !rescan &&
+          prev!=m_knownGroups.end() && prev->second.children==children && prev->second.count==count) {
         m_reusedGroups.insert(node);
         return;
       }
@@ -102,6 +111,8 @@ namespace dxvk {
     // Every new/replaced mesh increments m_triangles. With zero new
     // triangles, a smaller stamp list means geometry was removed.
     m_reuse=batch.canReuse(reset,hadActors,m_triangles,previousShapes);
+    if (reset || batch.moved || m_triangles || previousShapes!=batch.shapes.size())
+      ++batch.version;
     if (!m_reuse) m_worker.submit(grid);
   }
 
@@ -110,7 +121,7 @@ namespace dxvk {
     ++m_nodes;
     if (depth && (read<uint32_t>(obj,VrGame::ObjectFlags)&VrGame::ObjectAppCulled)) return;
     auto bound=read<uintptr_t>(obj,VrGame::ObjectWorldBound);
-    if (depth && bound) {
+    if ((depth || m_staticGroup) && bound) {
       float radius=read<float>(bound,12);
       if (radius>0 && !m_worker.job.grid.overlaps(read<VrVector3>(bound,0),radius)) return;
     }

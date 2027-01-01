@@ -109,6 +109,7 @@ namespace dxvk {
     bool                                 m_manualReload = true;
     float                                m_revolverFlickAngle = VrFlickReach().angle;
     bool                                 m_scopes = true;
+    bool                                 m_physicalBullets = false;
     bool                                 m_roomscale = false;
     bool                                 m_foveation = false;
     VrGraphics m_graphics;

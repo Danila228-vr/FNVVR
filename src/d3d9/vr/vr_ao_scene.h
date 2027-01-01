@@ -39,7 +39,9 @@ namespace dxvk {
     void collect(uintptr_t object, uintptr_t data);
     std::unordered_map<uintptr_t, Mesh> m_cache;
     uintptr_t m_root = 0, m_hands = 0;
-    std::unordered_set<uintptr_t> m_reusedGroups, m_knownGroups, m_liveGroups;
+    struct Group { uintptr_t children; unsigned count; };
+    std::unordered_set<uintptr_t> m_reusedGroups;
+    std::unordered_map<uintptr_t,Group> m_knownGroups, m_liveGroups;
     uintptr_t m_staticGroup=0, m_cell=0;
     unsigned m_scan=0, m_budget=0;
     bool m_incomplete=false, m_reuse=false;

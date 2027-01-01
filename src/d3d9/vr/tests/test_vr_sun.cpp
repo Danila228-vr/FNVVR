@@ -148,3 +148,27 @@ TEST_CASE(sun_late_far_rebuild_preserves_local_coverage_only) {
   CHECK(!m.partialFar(moved,m.light,2360));
   CHECK(!m.partialFar(moved,{1,0,0},1180));
 }
+
+TEST_CASE(shadow_replacers_ignore_leaf_cards_without_dropping_trunks) {
+  CHECK(vrLeafGeometry("Bush_Leaves01"));
+  CHECK(vrLeafGeometry("LOD:LeafCards"));
+  CHECK(vrLeafGeometry("FOLIAGE.002"));
+  CHECK(!vrLeafGeometry(nullptr));
+  CHECK(!vrLeafGeometry("Tree_Trunk"));
+  CHECK(!vrLeafGeometry("LeavesHouse"));
+  CHECK(!vrLeafGeometry("deadwood"));
+}
+
+TEST_CASE(sun_tangent_frame_is_continuous_across_the_horizon_pole) {
+  VrSunMap a,b;
+  a.setup({},VrSunMap::unit({-.0001f,1,.03f}),480,1024);
+  b.setup({},VrSunMap::unit({.0001f,1,.03f}),480,1024);
+  for(int i=0;i<2;++i) {
+    float norm=0;
+    for(int j=0;j<3;++j) {
+      CHECK_NEAR(a.row[i][j],b.row[i][j],.001f/480.f);
+      norm+=a.row[i][j]*a.row[i][j]*480*480;
+    }
+    CHECK_NEAR(norm,1.f,.00001f);
+  }
+}

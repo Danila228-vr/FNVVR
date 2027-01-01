@@ -38,7 +38,7 @@ namespace dxvk {
       return true;
     }
     bool enabled() const { return m_size != 0; }
-    void beginFrame(VrVector3 centre);
+    void beginFrame(VrVector3 centre, double elapsedMs, double periodMs);
     void draw(void* camera);
 
   private:
@@ -57,6 +57,9 @@ namespace dxvk {
     Com<IDirect3DStateBlock9> m_state;
     VrAoScene m_scene, m_farScene;
     VrAoRefresh m_farRefresh;
+    VrLightingBudget m_budget;
+    bool m_expensive=false;
+    unsigned m_deferred=0, m_farUpdates=0, m_frames=0;
     Com<IDirect3DVolumeTexture9> m_farVolume;
     float m_farEnd = 0;
     bool m_farReady = false, m_farFailed = false;

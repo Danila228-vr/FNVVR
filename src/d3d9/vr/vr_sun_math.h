@@ -67,7 +67,11 @@ namespace dxvk {
       radius=extent;
       reach=std::max(4096.f,2.f*radius);
       texel=2.f*radius/size;
-      VrVector3 x=unit(cross3({0,1,0},light));
+      // Near the north/south horizon the old cross product lost precision
+      // and rolled the grid with minute changes in elevation.
+      // Smooth tangent frame over the entire upper hemisphere.
+      float k=1.f/(1.f+std::max(0.f,light.z));
+      VrVector3 x={1.f-light.x*light.x*k,-light.x*light.y*k,-light.x};
       VrVector3 y=cross3(light,x);
       auto axis = [&](int i,VrVector3 a) {
         row[i][0]=a.x/radius;

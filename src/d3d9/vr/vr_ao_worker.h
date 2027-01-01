@@ -35,7 +35,29 @@ namespace dxvk {
           && !decodedTriangles && shapes.size()==previousShapes;
     }
 
-    void run(const std::vector<uint8_t>& last) {
+    uint64_t version=0;
+
+    // Consecutive shots of an unchanged room need only erase/reapply the
+    // skeletons. Neither static geometry nor the full 3D array is walked.
+    void run(const VrAoGrid& last) {
+      bool reuse=version && version==grid.geometryVersion && !moved;
+      if (reuse) grid.clearActors();
+      else rebuild();
+      grid.geometryVersion=version;
+      for (auto b : bones) {
+        grid.sphere(b.joint,b.radius);
+        if (b.link>0) grid.limb(b.parent,b.joint,b.link);
+      }
+      if (version && last.geometryVersion==version && !moved) {
+        auto different=[&](uint32_t i){return grid.density[i]!=last.density[i];};
+        changed=std::any_of(grid.actorCells.begin(),grid.actorCells.end(),different)
+             || std::any_of(last.actorCells.begin(),last.actorCells.end(),different);
+      } else changed=grid.density!=last.density;
+      filled=grid.occupied;
+    }
+
+    void rebuild() {
+      grid.actorCells.clear();
       auto n=grid.side;
       grid.occupied=0;
       grid.density.assign(n*n*n,0);
@@ -57,12 +79,6 @@ namespace dxvk {
         }
         grid.stamp(cells);
       }
-      for (auto b : bones) {
-        grid.sphere(b.joint,b.radius);
-        if (b.link>0) grid.limb(b.parent,b.joint,b.link);
-      }
-      changed=grid.density!=last;
-      filled=grid.occupied;
     }
   };
 
@@ -70,7 +86,7 @@ namespace dxvk {
     std::mutex lock;
     std::condition_variable cv;
     bool queued=false, finished=false, stopping=false;
-    const std::vector<uint8_t>* last=nullptr;
+    const VrAoGrid* last=nullptr;
     std::thread thread;
 
     void loop() {
@@ -101,7 +117,7 @@ namespace dxvk {
       if (!thread.joinable()) thread=std::thread([this]{loop();});
       {
         std::lock_guard<std::mutex> guard(lock);
-        last=&visible.density;
+        last=&visible;
         queued=true;
       }
       cv.notify_one();

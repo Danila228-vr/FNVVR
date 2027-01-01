@@ -269,6 +269,7 @@ namespace dxvk {
      */
     bool scopeLens(VrScopeLens& lens) const;
 
+    void setPhysicalBullets(bool enabled) { m_physicalBullets=enabled; }
     VrShotPulse shotPulse() const { return m_shotPulse; }
 
     void sightTrigger(bool active,bool down,float dt) {
@@ -884,17 +885,26 @@ namespace dxvk {
     VrShotPulse      m_shotPulse;
     const void*      m_loggedRecoil = nullptr;
     VrSightHistory   m_sights;
+    bool             m_physicalBullets=false;
+    struct Launch {
+      const uint8_t* weapon=nullptr;
+      uint8_t* converted=nullptr;
+      VrBulletFlight flight;
+    } m_launch;
+    void startBullet(uint8_t* shot,const uint8_t* actor);
     VrIronSight      m_iron;
     struct ShotTrace {
       uint32_t id = 0;
       uintptr_t instance = 0;
       VrGameCameraPose scope = {};
       unsigned frame = 0;
+      bool report=false;
+      VrBulletFlight flight;
     };
-    std::array<ShotTrace, 4> m_traces = {};
+    std::array<ShotTrace, 32> m_traces = {};
     void sampleShots();
     const uint8_t*   m_scopeForm = nullptr;
-    unsigned         m_scopeShotLogs = 0;
+    unsigned         m_scopeShotLogs = 0, m_scopeImpacts=0;
     bool             m_hasScopeLens = false;
     VrVector3        m_scopeEyepiece;
     VrVector3        m_scopeOtherEyepiece;

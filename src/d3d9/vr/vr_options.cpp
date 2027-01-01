@@ -177,6 +177,8 @@ namespace dxvk {
         parseBool(value, options.physicalSneak);
       else if (name == ScopeLensName)
         parseBool(value, options.scopeLens);
+      else if (name == "physicalbullets")
+        parseBool(value, options.physicalBullets);
       else if (name == RoomscaleName)
         parseBool(value, options.roomscale);
       else if (name == FoveationName)
@@ -220,6 +222,8 @@ namespace dxvk {
     text += "ScopeLens=";
     text += options.scopeLens ? "1" : "0";
     text += "\n";
+    text += "PhysicalBullets=";
+    text += options.physicalBullets ? "1\n" : "0\n";
     text += "Roomscale=";
     text += options.roomscale ? "1" : "0";
     text += "\n";

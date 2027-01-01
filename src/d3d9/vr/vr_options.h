@@ -32,6 +32,8 @@ namespace dxvk {
     bool  physicalSneak   = false;
     /// Scopes show the world on a lens, see findings/optics.md
     bool  scopeLens       = true;
+    /// Convert ordinary player hitscan bullets to finite flight, opt-in for mod compatibility.
+    bool  physicalBullets = false;
     /// The capsule follows the player walking in the room, see findings/roomscale.md
     bool  roomscale       = false;
     /// Shade the world at full rate only where the eyes look, see vr_foveation.h

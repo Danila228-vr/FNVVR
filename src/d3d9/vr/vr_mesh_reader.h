@@ -15,6 +15,7 @@ namespace dxvk {
   inline bool vrMeshCasts(uintptr_t geom) {
     auto alpha=vrMeshRead<uintptr_t>(geom,VrGame::GeometryAlphaProperty);
     auto shader=vrMeshRead<uintptr_t>(geom,VrGame::GeometryShaderProperty);
+    if (vrLeafGeometry(vrMeshRead<const char*>(geom,VrGame::ObjectName))) return false;
     return vrOpaqueCaster(shader ? vrMeshRead<uint32_t>(shader,VrGame::BsShaderType) : 0,
                           alpha ? vrMeshRead<uint16_t>(alpha,VrGame::AlphaPropertyFlags) : 0);
   }

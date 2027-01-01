@@ -20,8 +20,12 @@ namespace dxvk {
       if (name && !std::strncmp(name,"Bip01",5)) return;
       auto children=vrMeshRead<const uintptr_t*>(node,VrGame::NodeChildren);
       auto count=vrMeshRead<uint16_t>(node,VrGame::NodeChildCount);
-      for (unsigned i=0; children && i<count && m_nodes<40000; ++i)
-        visit(children[i],map,level+1);
+      if (level<m_path.size()) {
+        for (unsigned i=0; children && i<count && m_nodes<40000; ++i) {
+          m_path[level]=uint16_t(i);
+          visit(children[i],map,level+1);
+        }
+      }
       return;
     }
     if (!(radius>=std::max(3.f,map.texel))) return;
@@ -29,38 +33,67 @@ namespace dxvk {
     auto geom=obj;
     if (!geom || vrMeshRead<uintptr_t>(geom,VrGame::GeometrySkinInstance)) return;
     if (!vrMeshCasts(geom)) return;
-    m_candidates.push_back({geom,radius});
+    m_candidates.push_back({geom,m_group,radius,unsigned(m_paths.size()),level});
+    m_paths.insert(m_paths.end(),m_path.begin(),m_path.begin()+level);
+  }
+
+  uintptr_t VrSun::resolve(const Candidate& item) const {
+    // A group can unload, a slot can be reused and a material can change
+    // while we wait. Never look up the object from a cached address alone.
+    if (!m_live.count(item.group)) return 0;
+    auto obj=item.group;
+    for (unsigned i=0;i<item.depth;++i) {
+      if (!vrMeshKind(obj,VrGame::NiNodeRtti)) return 0;
+      auto slot=m_paths[item.path+i];
+      auto children=vrMeshRead<const uintptr_t*>(obj,VrGame::NodeChildren);
+      if (!children || slot>=vrMeshRead<uint16_t>(obj,VrGame::NodeChildCount)) return 0;
+      obj=children[slot];
+      if (!obj || (vrMeshRead<uint32_t>(obj,VrGame::ObjectFlags)&VrGame::ObjectAppCulled)) return 0;
+    }
+    return obj==item.object && vrMeshKind(obj,VrGame::NiGeometryRtti)
+      && !vrMeshRead<uintptr_t>(obj,VrGame::GeometrySkinInstance) && vrMeshCasts(obj) ? obj : 0;
   }
 
   bool VrSun::gather(const VrSunMap& map) {
-    // Revisit live roots each slice. Keep copied vertices and numeric IDs,
-    // never dereference a previous frame's candidate pointers.
-    m_candidates.clear();
-    m_nodes=0;
-    vrVisitCells(false,[&](uintptr_t node,bool){visit(node,map,0);});
-    if (m_candidates.empty()) {
-      m_nodes=0;
-      visit(m_root,map,0);
-    }
-    // Keep architecture ahead of small clutter when a cell exceeds the budget.
-    std::stable_sort(m_candidates.begin(),m_candidates.end(),
-      [](Candidate a,Candidate b) { return a.radius>b.radius; });
-    // Retain at most ~9 MiB of expanded vertices in the 32-bit process.
-    for (auto it=m_cache.begin();it!=m_cache.end();) {
-      if (m_frame-it->second.stamp>800) {
-        m_cachedVertices-=it->second.vertices.size();
-        it=m_cache.erase(it);
-      } else ++it;
-    }
     auto start=std::chrono::steady_clock::now();
+    auto expired=[&] {
+      return std::chrono::steady_clock::now()-start>=std::chrono::microseconds(1100);
+    };
+    m_live.clear();
+    m_groups.clear();
+    vrVisitCells(false,[&](uintptr_t node,bool){
+      if (node && m_live.insert(node).second) m_groups.push_back(node);
+    });
+    if (m_groups.empty() && m_root && m_live.insert(m_root).second)
+      m_groups.push_back(m_root);
+    if (!m_sorted) {
+      for (auto group:m_groups) {
+        if (!m_visited.insert(group).second) continue;
+        m_group=group;
+        visit(group,map,0);
+        if (expired()) return false;
+      }
+      // Stable ordering prevents flicker at the triangle limit.
+      std::stable_sort(m_candidates.begin(),m_candidates.end(),
+        [](const Candidate& a,const Candidate& b){return a.radius>b.radius;});
+      m_sorted=true;
+      for (auto it=m_cache.begin();it!=m_cache.end();) {
+        if (m_frame-it->second.stamp>800) {
+          m_cachedVertices-=it->second.vertices.size();
+          it=m_cache.erase(it);
+        } else ++it;
+      }
+      if (expired()) return false;
+    }
     auto& budget=m_remaining;
     unsigned processed=0;
-    for (auto item : m_candidates) {
-      if (!budget) break;
-      if (m_seen.count(item.object)) continue;
-      if (processed && (processed>=128 || (processed%4==0 &&
-          std::chrono::steady_clock::now()-start>=std::chrono::microseconds(1250)))) return false;
+    while (m_cursor<m_candidates.size() && budget) {
+      if (processed && (processed>=128 || (processed%4==0 && expired()))) return false;
       ++processed;
+      auto item=m_candidates[m_cursor++];
+      if (m_seen.count(item.object)) continue;
+      item.object=resolve(item);
+      if (!item.object) continue;
       m_seen.insert(item.object);
       auto data=vrMeshRead<uintptr_t>(item.object,VrGame::GeometryModelData);
       if (!data) continue;
@@ -220,6 +253,11 @@ namespace dxvk {
         m_buildMap.setup(centre,c.stamp ? vrSunBasis(c.map.light,sun) : sun,radii[i],size);
         m_vertices.clear();
         m_seen.clear();
+        m_visited.clear();
+        m_paths.clear();
+        m_candidates.clear();
+        m_cursor=m_nodes=0;
+        m_sorted=false;
         m_remaining=240000;
       }
       if (!gather(m_buildMap)) {

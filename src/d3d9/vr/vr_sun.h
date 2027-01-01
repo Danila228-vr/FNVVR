@@ -24,7 +24,21 @@ namespace dxvk {
     };
     std::unordered_map<uintptr_t,CachedMesh> m_cache;
     size_t m_cachedVertices=0;
-    struct Candidate { uintptr_t object; float radius; };
+    struct Candidate {
+      uintptr_t object, group;
+      float radius;
+      unsigned path, depth;
+    };
+    // Persist indices only. Resolve through the newly acquired cell roots
+    // each slice. Numeric addresses are used only for identity checks.
+    std::vector<uint16_t> m_paths;
+    std::array<uint16_t,48> m_path={};
+    std::vector<uintptr_t> m_groups;
+    std::unordered_set<uintptr_t> m_live, m_visited;
+    uintptr_t m_group=0;
+    size_t m_cursor=0;
+    bool m_sorted=false;
+    uintptr_t resolve(const Candidate& item) const;
     Cascade m_maps[3];
     VrSunDirection m_direction;
     unsigned m_source[3]={0,1,2};

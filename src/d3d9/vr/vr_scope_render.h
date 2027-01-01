@@ -98,6 +98,19 @@ namespace dxvk {
     /**
      * \brief Forgets the image, the lens shows a dark glass until the next render
      */
+    void beginFrame() {
+      // Hold across a quick weapon swap, then relinquish the two eye-sized
+      // surfaces (and the MSAA resolve where present) when holstered.
+      if (m_idle<180 && ++m_idle==180) {
+        forgetImage();
+        m_lensSurface=nullptr;
+        m_lensImage=nullptr;
+        m_image=nullptr;
+        m_savedAdaptation=nullptr;
+        m_lensDrawn=false;
+      }
+    }
+
     void forgetImage() {
       m_imageReady  = false;
       m_screenReady = false;
@@ -151,6 +164,7 @@ namespace dxvk {
     Com<IDirect3DSurface9> m_lensSurface;
     D3DMULTISAMPLE_TYPE    m_lensSamples  = D3DMULTISAMPLE_NONE;
     VrScopeLensBounds      m_lensBounds;
+    unsigned               m_idle=0;
     bool                   m_lensDrawn    = false;
     bool                   m_loggedLensDepth = false;
     bool                   m_loggedLensProjection = false;

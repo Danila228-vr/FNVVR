@@ -285,6 +285,18 @@ namespace dxvk {
     }
 
 
+    void __cdecl onBulletsChanged(void* option) {
+      if (!optionsInitialised()) {
+        optionValue(option)=g_options.physicalBullets ? 1u : 0u;
+        optionDefault(option)=0u;
+        return;
+      }
+      bool enabled=optionValue(option)!=0;
+      if (enabled==g_options.physicalBullets) return;
+      g_options.physicalBullets=enabled;
+      notifyChanged();
+    }
+
     void __cdecl onRoomscaleChanged(void* option) {
       if (!optionsInitialised()) {
         optionValue(option)   = g_options.roomscale ? 1u : 0u;
@@ -495,6 +507,8 @@ namespace dxvk {
       appendUserOption(g_texts.text("option.sneak", "Sneak"), &onSneakChanged, ToggleType, ToggleValues, ArrowSpacing,
         g_texts.text("option.sneak.button", "Stick click"), g_texts.text("option.sneak.crouch", "Real crouch"));
       appendUserOption(g_texts.text("option.scope", "Scope lens"), &onScopeChanged,
+        ToggleType, ToggleValues, ArrowSpacing, off, on);
+      appendUserOption(g_texts.text("option.bullets","Physical bullets"), &onBulletsChanged,
         ToggleType, ToggleValues, ArrowSpacing, off, on);
       appendUserOption(g_texts.text("option.roomscale", "Room-scale walking"), &onRoomscaleChanged,
         ToggleType, ToggleValues, ArrowSpacing, off, on);

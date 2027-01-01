@@ -773,3 +773,75 @@ TEST_CASE(shot_effect_distances_scale_positive_finite_values_only) {
   CHECK(VrGameSettings::shotDistance(0.f)==0.f);
   CHECK(std::isnan(VrGameSettings::shotDistance(NAN)));
 }
+
+TEST_CASE(only_a_scoped_single_bullet_suppresses_spread) {
+  for (int type=0;type<=13;++type) {
+    CHECK(!vrScopedPrecision(false,type,1));
+    CHECK(!vrScopedPrecision(true,type,8));
+    CHECK(vrScopedPrecision(true,type,1)==(type>=3 && type<=8));
+  }
+}
+
+TEST_CASE(scope_snapshot_survives_transient_animation_only_once) {
+  VrSightHistory h;
+  int gun=0;
+  auto seen=northFacing({101,200,30});
+  h.displayed={&gun,seen};
+  h.input(true,true,1.f/72);
+  VrGameCameraPose chosen;
+  bool latched=false;
+  CHECK(h.take(&gun,seen.position,true,chosen,latched,false));
+  CHECK(latched);
+  CHECK(!h.take(&gun,seen.position,true,chosen,latched,false));
+  h.input(true,false,.01f);
+  h.input(true,true,.01f);
+  h.input(true,true,.2f);
+  CHECK(!h.take(&gun,seen.position,true,chosen,latched));
+}
+
+TEST_CASE(physical_bullets_exclude_already_simulated_and_special_ammo) {
+  VrBulletFlight f;
+  for (unsigned type:{0u,2u,4u,7u,9u,11u})
+    CHECK(!f.begin(type,1,1,1,1,0,50000,1));
+  for (unsigned flag:{2u,4u,16u,64u,1024u})
+    CHECK(!f.begin(5,1,1,1|flag,1,0,50000,1));
+  CHECK(!f.begin(5,1,1,0,1,0,50000,1));
+  CHECK(!f.begin(5,1,1,1,0,0,50000,1));
+  CHECK(!f.begin(5,1,1,1,1,.1f,50000,1));
+  CHECK(!f.begin(5,1,1,1,1,0,NAN,1));
+  CHECK(!f.begin(5,8,1,1,1,0,50000,1));
+  CHECK(!f.begin(5,1,4,1,1,0,50000,1));
+  CHECK(f.begin(5,1,1,1,1,0,50000,1));
+}
+
+TEST_CASE(bullet_drag_uses_travel_and_yields_to_external_speed_edits) {
+  VrBulletFlight a,b;
+  CHECK(a.begin(6,1,1,1,1,0,40000,1));
+  b=a;
+  float v=a.initial,w=b.initial;
+  for (int i=0;i<300;++i) CHECK(a.advance(i*VrGameUnitsPerMetre,v));
+  CHECK(b.advance(299.f*VrGameUnitsPerMetre,w));
+  CHECK_NEAR(v,w,1e-6f);
+  CHECK(v<a.initial);
+  CHECK(!a.advance(-1,v));
+  v=.21f;
+  CHECK(!a.advance(300.f*VrGameUnitsPerMetre,v));
+  CHECK(v==.21f);
+}
+
+TEST_CASE(recoil_automatic_ramp_is_per_shot_and_resets_after_pause) {
+  VrShotData d{6,true,1,8,24,12,0,.4f,.02f};
+  VrRecoil a,b;
+  for(int j=0;j<7;j++) {
+    a.fire(&d,d,true);
+    b.fire(&d,d,true);
+    if (!j) CHECK(a.burst==0);
+    for(int i=0;i<6;i++) a.step(&d,1.f/72);
+    for(int i=0;i<10;i++) b.step(&d,1.f/120);
+    CHECK_NEAR(a.burst,b.burst,1e-5f);
+  }
+  CHECK(a.burst>.95f);
+  for(int i=0;i<48;i++) a.step(&d,1.f/72);
+  a.fire(&d,d,true);
+  CHECK(a.burst==0);
+}

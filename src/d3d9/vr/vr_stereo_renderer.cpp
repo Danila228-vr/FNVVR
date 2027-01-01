@@ -815,6 +815,7 @@ namespace dxvk {
     }
 
     VrFrameTiming timing = waitFrame();
+    const auto frameStart=std::chrono::steady_clock::now();
     VrD3D9Bridge::beginFrame(m_device, m_backend);
     m_paced = timing.paced;
     countFrame(timing);
@@ -853,9 +854,13 @@ namespace dxvk {
     }
 
     m_shutterHeld = input.hasActions && input.actions.isPressed(VrAction::Attack);
-    if (m_weaponHand)
+    if (m_weaponHand) {
+      // Predicted periods do not include stalls during loading or a lost session.
+      auto elapsed=std::chrono::duration<float>(frameStart-m_lastSightFrame).count();
+      m_lastSightFrame=frameStart;
       m_weaponHand->sightTrigger(state==VrGameStateKind::InGame && input.hasActions &&
-        m_pipBoyControl.state()==VrPipBoyState::Closed, m_shutterHeld, float(timing.predictedPeriod)*1e-9f);
+        m_pipBoyControl.state()==VrPipBoyState::Closed, m_shutterHeld, elapsed);
+    }
 
     m_controls.setSwingsWithHand((m_meleeSwing && m_meleeSwing->swingsWithHand())
       || (m_handThrow && m_handThrow->throwsWithHand()));
@@ -996,7 +1001,9 @@ namespace dxvk {
     if (m_worldAo && m_worldAo->enabled()) {
       auto left = eyeInGame(views[0]).position;
       auto right = eyeInGame(views[1]).position;
-      m_worldAo->beginFrame((left + right) * 0.5f);
+      const double elapsed=std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-frameStart).count();
+      m_worldAo->beginFrame((left + right) * 0.5f, elapsed, timing.predictedPeriod*1.e-6);
     }
 
     m_minigameDrawn = { };
@@ -1026,6 +1033,7 @@ namespace dxvk {
     m_gameTarget = nullptr;
 
     if (!m_eyeCopied[0] || !m_eyeCopied[1]) {
+      if (m_weaponHand) m_weaponHand->sightTrigger(false,false,0);
       if (!m_loggedFailure) {
         Logger::err("VR: The game did not reach the interface while drawing an eye, the frame is dropped");
         m_loggedFailure = true;
@@ -1074,8 +1082,10 @@ namespace dxvk {
     if (m_gpuTimer)
       m_gpuTimer->endFrame();
 
-    if (!m_submitter.submitFrame(eyes, views, timing.predictedDisplayTime) && !m_loggedFailure) {
-      Logger::err("VR: The eye images could not be handed to the backend");
+    if (!m_submitter.submitFrame(eyes, views, timing.predictedDisplayTime)) {
+      if (m_weaponHand) m_weaponHand->sightTrigger(false,false,0);
+      if (!m_loggedFailure)
+        Logger::err("VR: The eye images could not be handed to the backend");
       m_loggedFailure = true;
     }
 
@@ -1523,6 +1533,10 @@ namespace dxvk {
   }
 
 
+  void VrStereoRenderer::setPhysicalBullets(bool enabled) {
+    if (m_weaponHand) m_weaponHand->setPhysicalBullets(enabled);
+  }
+
   void VrStereoRenderer::setScopesEnabled(bool enabled) {
     m_scopesEnabled = enabled;
 
@@ -1542,6 +1556,7 @@ namespace dxvk {
     constexpr float RadiansPerDegree   = 3.14159265f / 180.0f;
 
     m_scopeVisible = false;
+    if (m_scopeRender) m_scopeRender->beginFrame();
     if (m_weaponHand)
       m_weaponHand->clearScopeShot();
 
@@ -1564,11 +1579,13 @@ namespace dxvk {
     // Without an eye at the eyepiece the lens is a dark glass, and costs no render
     bool seen = false;
 
+    VrScopeCrop crop;
     bool centreVisible = false;
     for (uint32_t eye = 0; eye < VrEyeCount; eye++) {
       auto pose = eyeInGame(views[eye]);
       if (vrScopeLensShowsImage(m_scopeLens, pose, views[eye].fov)) {
         seen = true;
+        crop.include(m_scopeLens,pose);
         centreVisible |= vrScopeCentreVisible(m_scopeLens, pose);
       }
     }
@@ -1630,8 +1647,9 @@ namespace dxvk {
     if (m_skyAnchor)
       m_skyAnchor->setEye(&m_eyePosition);
 
+    const auto visibleArea=crop.pixels(m_scopeRender->area());
     if (m_renderPasses)
-      m_renderPasses->setSceneScissor(&m_scopeRender->area());
+      m_renderPasses->setSceneScissor(&visibleArea);
 
     // Drawn before the eyes, but the left eye's pass moves time on
     if (m_repeatedPasses)

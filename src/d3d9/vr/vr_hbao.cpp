@@ -298,10 +298,8 @@ namespace dxvk {
   }
 
   bool VrWorldAo::prepare(const D3DSURFACE_DESC& depth) {
-    if (m_depth && depth.Width == m_width && depth.Height == m_height) return true;
+    if (depth.Width == m_width && depth.Height == m_height) return true;
     m_depth = nullptr;
-    if (FAILED(m_device->CreateTexture(depth.Width, depth.Height, 1, D3DUSAGE_DEPTHSTENCIL,
-          Intz, D3DPOOL_DEFAULT, &m_depth, nullptr))) return false;
     for (unsigned i = 0; i < 2; ++i) {
       if (m_useAo && !m_ao[i] && (FAILED(m_device->CreateTexture(m_size, m_size, 1, D3DUSAGE_RENDERTARGET,
             D3DFMT_G16R16F, D3DPOOL_DEFAULT, &m_ao[i], nullptr))
@@ -330,7 +328,8 @@ namespace dxvk {
         && SUCCEEDED(m_device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(Vertex)));
   }
 
-  void VrWorldAo::beginFrame(VrVector3 centre) {
+  void VrWorldAo::beginFrame(VrVector3 centre, double elapsedMs, double periodMs) {
+    m_expensive=periodMs>0 && elapsedMs>periodMs*.32;
     m_aoFrameMs=0;
     m_ready = false;
     if (!m_size) return;
@@ -345,6 +344,9 @@ namespace dxvk {
     if (!m_useAo || m_options.index[VrGraphics::Mode]==2) {
       // Do not publish a pre-switch job after returning from Screen mode.
       m_refresh=m_visible=m_farRefresh=m_farVisible={};
+      m_volume=nullptr;
+      m_farVolume=nullptr;
+      m_budget={};
       m_nearReady=m_farReady=false;
       m_ready=true;
       return;
@@ -373,6 +375,10 @@ namespace dxvk {
     m_nearReady=m_volume && valid(m_visible,48.f) && m_frame-m_visible.frame<=8;
     bool refresh=!m_scene.pending && (!m_nearReady ||
       m_refresh.due(m_frame,root,cell,centre,m_scene.stats.actors));
+    bool critical=!m_nearReady || !valid(m_visible,16.f) || m_frame-m_visible.frame>=5;
+    refresh=m_budget.schedule(refresh,critical,m_expensive);
+    ++m_frames;
+    m_deferred+=m_budget.deferred;
     if (refresh) {
       m_scene.update(centre,m_size);
       m_refresh={m_frame,root,cell,centre};
@@ -397,7 +403,9 @@ namespace dxvk {
       && valid(m_farVisible,4.f*m_farScene.grid.pitch);
     unsigned age=m_frame-m_farRefresh.frame;
     if (useFar && !m_farScene.pending && (!refresh || age>=16) &&
+        (!m_expensive || age>=16 || !m_farReady) &&
         (!m_farReady || age>=12 || !valid(m_farRefresh,2.f*m_farScene.grid.pitch))) {
+      ++m_farUpdates;
       m_farScene.update(centre,m_size,m_fade.end);
       m_farRefresh={m_frame,root,cell,centre};
       m_farEnd=m_fade.end;
@@ -418,9 +426,10 @@ namespace dxvk {
         ", groups ",m_scene.stats.groups,", opaque ",m_scene.stats.shapes,", unsupported ",m_scene.stats.unsupported,
         ", missing buffers ",m_scene.stats.missing,", decoded ",m_scene.stats.decoded,
         ", completed eye passes in previous window ", m_draws,
-        ", volume updates ",m_updates,", uploads ",m_uploads,", main ms/update ",m_gridMs/std::max(1u,m_updates),", main peak ms ",m_aoPeakMs));
+        ", volume updates ",m_updates,", uploads ",m_uploads,", far updates ",m_farUpdates,", deferred ",m_deferred,
+        ", main ms/frame ",m_gridMs/std::max(1u,m_frames),", main peak ms ",m_aoPeakMs));
       m_aoPeakMs=m_gridMs=0;
-      m_updates=m_uploads=0;
+      m_updates=m_uploads=m_frames=m_farUpdates=m_deferred=0;
       m_draws = 0;
     }
   }
@@ -486,6 +495,9 @@ namespace dxvk {
         if (FAILED(m_device->SetDepthStencilSurface(nullptr))
          || FAILED(m_device->SetTexture(0, direct.ptr()))) return false;
       } else {
+        // The normal non-MSAA INTZ path never needs an eye-sized resolve.
+        if (!m_depth && FAILED(m_device->CreateTexture(depth.Width,depth.Height,1,
+              D3DUSAGE_DEPTHSTENCIL,Intz,D3DPOOL_DEFAULT,&m_depth,nullptr))) return false;
         if (FAILED(m_device->SetTexture(0, m_depth.ptr()))) return false;
         auto device = static_cast<D3D9DeviceEx*>(m_device);
         {
@@ -509,7 +521,7 @@ namespace dxvk {
       m_device->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID);
       m_device->SetRenderState(D3DRS_MULTISAMPLEMASK, 0xffffffffu);
       m_device->SetRenderState(D3DRS_COLORWRITEENABLE, 7);
-      if (m_sunSize) m_sun.update(m_device,m_frame,m_centre,m_sunFade.end,m_sunSize,m_aoFrameMs);
+      if (m_sunSize) m_sun.update(m_device,m_frame,m_centre,m_sunFade.end,m_sunSize,m_expensive ? std::max(m_aoFrameMs,1.5) : m_aoFrameMs);
       bool volume=m_useAo && m_nearReady && m_options.index[VrGraphics::Mode]!=2
           && (m_scene.filled || (m_farReady && m_farScene.filled));
       bool useAO=m_useAo && (volume || m_options.index[VrGraphics::Mode]!=1);
