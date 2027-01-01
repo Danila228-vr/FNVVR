@@ -49,6 +49,7 @@ namespace dxvk {
     const bool hadActors=stats.actors;
     if (reset) {
       m_cache.clear();
+      m_knownGroups.clear();
       m_scan=0;
     }
     m_root=root;
@@ -59,12 +60,16 @@ namespace dxvk {
     // Never bake moving actors or physics objects into the slow cascade.
     // Static cell groups can reuse their sparse stamps between inspections.
     // Always read actors and moving objects fresh. Never follow cached pointers.
-    bool rescan=farEnd>0 || batch.moved || m_incomplete || m_cache.empty() || m_scan%6==0;
+    // Slow volume already runs at a lower frequency. Inspect it every
+    // second snapshot, always immediately on shifts and new cell groups.
+    bool rescan=batch.moved || m_incomplete || m_cache.empty() || m_scan%(farEnd>0 ? 2u : 6u)==0;
     ++m_scan;
     m_incomplete=false;
     m_reusedGroups.clear();
+    m_liveGroups.clear();
     stats.groups=vrVisitCells(farEnd<=0,[&](uintptr_t node,bool fixed){
-      if (fixed && !rescan) {
+      if (fixed) m_liveGroups.insert(node);
+      if (fixed && !rescan && m_knownGroups.count(node)) {
         m_reusedGroups.insert(node);
         return;
       }
@@ -72,7 +77,8 @@ namespace dxvk {
       visit(node,0);
     },farEnd>0);
     m_staticGroup=0;
-    for (auto& pair:m_cache) {
+    m_liveGroups.swap(m_knownGroups);
+    if (!m_reusedGroups.empty()) for (auto& pair:m_cache) {
       auto& shape=pair.second;
       if (!shape.seen && shape.group && m_reusedGroups.count(shape.group)) {
         batch.shapes.push_back(&shape);

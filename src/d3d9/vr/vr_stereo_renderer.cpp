@@ -809,6 +809,7 @@ namespace dxvk {
       m_worldAo=std::make_unique<VrWorldAo>(m_device,m_graphics);
     }
     if (m_texturesFailed || !m_renderCamera.acquire() || !createEyeTextures()) {
+      if (m_weaponHand) m_weaponHand->sightTrigger(false,false,0);
       g_originalSwap(main, nullptr);
       return;
     }
@@ -824,12 +825,14 @@ namespace dxvk {
 
     if (!timing.shouldRender) {
       VrD3D9Bridge::submitEmptyFrame(m_device, m_backend, timing.predictedDisplayTime);
+      if (m_weaponHand) m_weaponHand->sightTrigger(false,false,0);
       g_originalSwap(main, nullptr);
       return;
     }
 
     if (FAILED(m_device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &m_gameTarget))) {
       VrD3D9Bridge::submitEmptyFrame(m_device, m_backend, timing.predictedDisplayTime);
+      if (m_weaponHand) m_weaponHand->sightTrigger(false,false,0);
       g_originalSwap(main, nullptr);
       return;
     }
@@ -850,6 +853,9 @@ namespace dxvk {
     }
 
     m_shutterHeld = input.hasActions && input.actions.isPressed(VrAction::Attack);
+    if (m_weaponHand)
+      m_weaponHand->sightTrigger(state==VrGameStateKind::InGame && input.hasActions &&
+        m_pipBoyControl.state()==VrPipBoyState::Closed, m_shutterHeld, float(timing.predictedPeriod)*1e-9f);
 
     m_controls.setSwingsWithHand((m_meleeSwing && m_meleeSwing->swingsWithHand())
       || (m_handThrow && m_handThrow->throwsWithHand()));
@@ -1096,6 +1102,7 @@ namespace dxvk {
     VrInputState input = m_backend.pollInput(timing.predictedDisplayTime);
     trackHead(input);
 
+    if (m_weaponHand) m_weaponHand->sightTrigger(false,false,0);
     updateControls(input, state, false, float(timing.predictedPeriod) * 1e-9f);
 
     // Nothing in the world can be pointed at without the stereo view

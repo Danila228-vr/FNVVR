@@ -65,8 +65,18 @@ namespace dxvk {
             size_t                size);
 
     /**
-     * \brief Checks that memory is committed and readable
+     * \brief A readable region returned by a single VirtualQuery call
      */
+    struct ReadRegion {
+      uintptr_t start=0;
+      size_t length=0;
+      bool covers(uintptr_t address,size_t bytes) const {
+        return length && address>=start && bytes<=length && address-start<=length-bytes;
+      }
+    };
+    static bool queryReadable(uintptr_t address,size_t bytes,ReadRegion& region);
+
+    /** Checks that memory is committed and readable. */
     static bool readable(
             uintptr_t             address,
             size_t                size);

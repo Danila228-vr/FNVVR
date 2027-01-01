@@ -109,6 +109,29 @@ namespace dxvk {
   }
 
 
+  void VrGameSettings::shotEffects() {
+    // Scale the live value after data files have loaded. These three GMSTs
+    // govern gun effects only. Leave unrelated particles and decal limits alone.
+    static ForcedSetting distances[]={
+      {VrGame::GunDecalDistance,"fGunDecalCameraDistance",SettingType::Float,0,0},
+      {VrGame::GunParticleDistance,"fGunParticleCameraDistance",SettingType::Float,0,0},
+      {VrGame::ProjectileTracerRange,"fProjectileDefaultTracerRange",SettingType::Float,0,0}
+    };
+    for (auto& value : distances) {
+      if (value.floatValue>0) continue;
+      if (!hasName(value)) {
+        Logger::warn(str::format("VR: Cannot verify ",value.name,", keeping game distance"));
+        continue;
+      }
+      float original=*reinterpret_cast<const float*>(value.setting+VrGame::SettingValue);
+      auto scaled=shotDistance(original);
+      if (scaled>original) {
+        value.floatValue=scaled;
+        write(value);
+      }
+    }
+  }
+
   void VrGameSettings::actorShadows(int count) {
     // Capture after the normal startup fixes. Default restores the two
     // budgets independently, including any differing interior/exterior values.

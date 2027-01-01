@@ -5,6 +5,8 @@
 
 #include "../vr_weapon_aim.h"
 #include "../vr_recoil.h"
+#include "../vr_sight.h"
+#include "../vr_game_settings.h"
 
 using namespace dxvk;
 
@@ -659,4 +661,115 @@ TEST_CASE(scope_flight_handles_pitched_reticle) {
   VrGameCameraPose pose={{0,.8f,.6f},{0,-.6f,.8f},{1,0,0},{-30,10,50}};
   auto point=pose.position+pose.forward*(50*VrGameUnitsPerMetre);
   checkVector(vrShotInScope(pose,point),0,0,50);
+}
+
+TEST_CASE(scope_trigger_consumes_the_visible_frame_once_even_on_quick_taps) {
+  VrSightHistory h;
+  int gun=0;
+  auto seen=northFacing({101,200,30});
+  h.displayed={&gun,seen};
+  h.input(true,true,1.f/72);
+  auto later=seen;
+  later.forward={.6f,.8f,0};
+  later.position.x+=1.f;
+  h.displayed={&gun,later};
+  h.input(true,false,1.f/72);
+  VrGameCameraPose chosen;
+  bool latched=false;
+  CHECK(h.take(&gun,later.position,true,chosen,latched));
+  CHECK(latched);
+  checkVector(chosen.forward,0,1,0);
+  checkVector(chosen.position,101,200,30);
+  CHECK(h.take(&gun,later.position,true,chosen,latched));
+  CHECK(!latched);
+  checkVector(chosen.forward,.6f,.8f,0);
+}
+
+TEST_CASE(scope_trigger_rejects_warps_menus_age_and_other_weapons) {
+  int gun=0,other=0;
+  VrGameCameraPose chosen;
+  bool latched=false;
+  VrSightHistory h;
+  h.displayed={&gun,northFacing({})};
+  h.input(true,true,.01f);
+  CHECK(!h.take(&other,{},true,chosen,latched));
+  CHECK(!h.take(&gun,{50,0,0},true,chosen,latched));
+  h.input(true,false,.01f);
+  h.input(true,true,.01f);
+  h.displayed={};
+  h.input(true,true,.07f);
+  h.input(true,true,.07f);
+  CHECK(!h.take(&gun,{},true,chosen,latched));
+  h.displayed={&gun,northFacing({})};
+  h.input(false,false,.01f);
+  CHECK(!h.take(&gun,{},true,chosen,latched));
+}
+
+TEST_CASE(scope_flight_corrects_off_axis_motion_and_preserves_speed) {
+  VrVector3 movement={-2,50,3};
+  float speed=vrLength(movement);
+  CHECK(vrAlignFlight(movement,{0,1,0},0,false,false));
+  checkVector(movement,0,speed,0);
+  for (auto distance:{2.f,50.f,300.f}) {
+    auto scope=northFacing({5521,886,10});
+    auto p=scope.position+movement*(distance*VrGameUnitsPerMetre/speed);
+    auto hit=vrShotInScope(scope,p);
+    CHECK_NEAR(hit.x,0.f,.001f);
+    CHECK_NEAR(hit.y,0.f,.001f);
+    CHECK_NEAR(hit.z,distance,.001f);
+  }
+  CHECK(!vrAlignFlight(movement,{0,1,0},1,false,false));
+  CHECK(!vrAlignFlight(movement,{0,1,0},0,true,false));
+  CHECK(!vrAlignFlight(movement,{0,1,0},0,false,true));
+  CHECK(!vrAlignFlight(movement,{0,-1,0},0,false,false));
+  CHECK(!vrAlignFlight(movement,{0,NAN,0},0,false,false));
+  movement={};
+  CHECK(!vrAlignFlight(movement,{0,1,0},0,false,false));
+  CHECK(!vrPrecisionShot(5,7));
+  CHECK(!vrPrecisionShot(9,1));
+  CHECK(!vrPrecisionShot(10,1));
+  CHECK(vrPrecisionShot(5,1));
+}
+
+TEST_CASE(iron_sight_converges_only_on_the_authored_axis) {
+  VrIronSight sight;
+  int gun=0;
+  VrVector3 muzzle={0,70,0};
+  CHECK(sight.set(&gun,{0,0,3.5f},{0,1,0},muzzle,{0,1,0}));
+  checkVector(sight.offset,0,0,3.5f);
+  for (float distance : {100.f,500.f,5500.f}) {
+    auto aim=sight.converge(distance);
+    CHECK_NEAR(aim.z*distance/aim.y,3.5f,.0001f);
+  }
+  CHECK(sight.converge(0).z<.09f);
+  CHECK(!sight.set(&gun,{0,0,30},{0,1,0},muzzle,{0,1,0}));
+  CHECK(!sight.set(&gun,{0,0,3},{1,0,0},muzzle,{0,1,0}));
+  CHECK(!sight.set(&gun,{0,0,3},{0,NAN,0},muzzle,{0,1,0}));
+  CHECK(!sight.weapon);
+}
+
+TEST_CASE(long_gun_triples_only_the_prior_support_gap) {
+  for (int type=3;type<=9;++type) {
+    VrShotData d{type,false,1,10,40,0,.4f,.3f,.1f};
+    VrRecoil a,b;
+    a.fire(&d,d,false);
+    b.fire(&d,d,true);
+    float pitchRatio=type>=5 ? 1.f+3.f*(1.f/.68f-1.f) : 1.f/.72f;
+    float backRatio=type>=5 ? 1.f+3.f*(1.f/.84f-1.f) : 1.f/.84f;
+    CHECK_NEAR(a.pitch.v,b.pitch.v*pitchRatio,.00001f);
+    CHECK_NEAR(a.yaw.v,b.yaw.v*pitchRatio,.00001f);
+    CHECK_NEAR(a.back.v,b.back.v*backRatio,.00001f);
+    a.step(&d,1.f/72);
+    auto model=northFacing({});
+    a.apply(model);
+    CHECK(model.position.y<0);
+    if(type>=5) CHECK(model.position.z>0);
+  }
+}
+
+TEST_CASE(shot_effect_distances_scale_positive_finite_values_only) {
+  CHECK(VrGameSettings::shotDistance(1500.f)==6000.f);
+  CHECK(VrGameSettings::shotDistance(-1.f)==-1.f);
+  CHECK(VrGameSettings::shotDistance(0.f)==0.f);
+  CHECK(std::isnan(VrGameSettings::shotDistance(NAN)));
 }

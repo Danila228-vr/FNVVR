@@ -21,6 +21,7 @@
 #include "vr_throw_animation.h"
 #include "vr_weapon_aim.h"
 #include "vr_recoil.h"
+#include "vr_sight.h"
 
 namespace dxvk {
 
@@ -270,10 +271,12 @@ namespace dxvk {
 
     VrShotPulse shotPulse() const { return m_shotPulse; }
 
-    void clearScopeShot() { m_scopeShot = {}; }
+    void sightTrigger(bool active,bool down,float dt) {
+      m_sights.input(active && m_scopesEnabled,down,dt);
+    }
+    void clearScopeShot() { m_sights.displayed = {}; }
     void recordScopeShot(const VrGameCameraPose& camera) {
-      m_scopePose = camera;
-      m_scopeShot = { m_scopeForm, camera.forward, camera.position };
+      m_sights.displayed = { m_scopeForm,camera };
     }
 
     /**
@@ -283,6 +286,7 @@ namespace dxvk {
      */
     void setScopesEnabled(bool enabled) {
       m_scopesEnabled = enabled;
+      if (!enabled) m_sights={};
     }
 
     /**
@@ -879,8 +883,8 @@ namespace dxvk {
     VrRecoil         m_recoil;
     VrShotPulse      m_shotPulse;
     const void*      m_loggedRecoil = nullptr;
-    VrScopeShot      m_scopeShot;
-    VrGameCameraPose m_scopePose = {};
+    VrSightHistory   m_sights;
+    VrIronSight      m_iron;
     struct ShotTrace {
       uint32_t id = 0;
       uintptr_t instance = 0;

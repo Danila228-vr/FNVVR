@@ -68,15 +68,24 @@ namespace dxvk {
     auto player=vrMeshRead<uintptr_t>(VrGame::Player,0);
     auto current=interior ? interior : player ? vrMeshRead<uintptr_t>(player,VrGame::RefParentCellOffset) : 0;
     unsigned groups=0;
+    // Cache only during discovery of this loaded cell grid. No persistent
+    // game pointers or cached permission checks for streamed mesh buffers.
+    VrGameMemory::ReadRegion regions[16]={};
+    unsigned cursor=0;
+    auto readable=[&](uintptr_t address,size_t bytes) {
+      for (const auto& region:regions)
+        if (region.covers(address,bytes)) return true;
+      return VrGameMemory::queryReadable(address,bytes,regions[cursor++%16]);
+    };
     auto cell=[&](uintptr_t c) {
-      if (!c || !VrGameMemory::readable(c,VrGame::CellRenderDataOffset+sizeof(uintptr_t))) return;
+      if (!c || !readable(c,VrGame::CellRenderDataOffset+sizeof(uintptr_t))) return;
       auto data=vrMeshRead<uintptr_t>(c,VrGame::CellRenderDataOffset);
-      if (!data || !VrGameMemory::readable(data,sizeof(uintptr_t))) return;
+      if (!data || !readable(data,sizeof(uintptr_t))) return;
       auto master=vrMeshRead<uintptr_t>(data,0);
-      if (!master || !VrGameMemory::readable(master,VrGame::NodeChildCount+2)) return;
+      if (!master || !readable(master,VrGame::NodeChildCount+2)) return;
       auto children=vrMeshRead<const uintptr_t*>(master,VrGame::NodeChildren);
       unsigned count=vrMeshRead<uint16_t>(master,VrGame::NodeChildCount);
-      if (!children || count<5 || !VrGameMemory::readable(uintptr_t(children),5*sizeof(uintptr_t))) return;
+      if (!children || count<5 || !readable(uintptr_t(children),5*sizeof(uintptr_t))) return;
       // Static objects, dynamic objects, terrain, and optionally actors.
       for (unsigned i:{3u,4u,2u,0u}) {
         if ((staticOnly && (i==4 || i==0)) || (!i && !actors) || !children[i]) continue;
@@ -89,7 +98,7 @@ namespace dxvk {
     if (!interior && grid) {
       unsigned side=vrMeshRead<uint32_t>(grid,VrGame::CellGridSide);
       auto cells=vrMeshRead<const uintptr_t*>(grid,VrGame::CellGridEntries);
-      if (side && side<=25 && cells && VrGameMemory::readable(uintptr_t(cells),side*side*sizeof(uintptr_t))) {
+      if (side && side<=25 && cells && readable(uintptr_t(cells),side*side*sizeof(uintptr_t))) {
         for (unsigned i=0;i<side*side;++i) if (cells[i]!=current) cell(cells[i]);
       }
     }

@@ -1,4 +1,6 @@
 #pragma once
+#include <cmath>
+#include <limits>
 
 namespace dxvk {
 
@@ -22,6 +24,11 @@ namespace dxvk {
      * alone if it differs, so another executable version is not touched.
      */
     static void apply();
+    static void shotEffects();
+    static float shotDistance(float original) {
+      return std::isfinite(original) && original>0.f && original<=std::numeric_limits<float>::max()/4.f
+        ? original*4.f : original;
+    }
     static void actorShadows(int count);
 
     /**

@@ -347,9 +347,12 @@ namespace dxvk {
     constexpr uintptr_t BeamUpdateSlot       = 0x0108C6D4;
     constexpr uintptr_t BeamUpdate           = 0x00979330;
     constexpr uintptr_t ProjectileShooter    = 0xFC;
-    // 32-bit JIP LN GameObjects.h Projectile and GameForms.h BGSProjectile.
+    // 32-bit JohnnyGuitarNVSE JG/internal/Game/Bethesda/Projectile.hpp.
+    // 0x14C is fSoundDistance. fRange immediately follows fSpeedMult.
     constexpr uintptr_t ShotWeapon           = 0xF8;
-    constexpr uintptr_t ShotRange            = 0x14C;
+    constexpr uintptr_t ShotRange            = 0xD4;
+    constexpr uintptr_t ShotMovement         = 0x104;
+    constexpr uintptr_t ShotTravelled        = 0x110;
     constexpr uintptr_t ShotFlags            = 0xC8;
     constexpr uintptr_t ShotPitch            = 0x24;
     constexpr uintptr_t ShotYaw              = 0x2C;
@@ -1493,6 +1496,10 @@ namespace dxvk {
      * Direct3DCreate9 (the launcher check). bFull Screen is read at run time
      * through GetIsFullscreen, which is checked too.
      */
+    // Runtime GMST objects, verified by name before scaling.
+    constexpr uintptr_t GunDecalDistance       = 0x011CEC28;
+    constexpr uintptr_t GunParticleDistance    = 0x011CE26C;
+    constexpr uintptr_t ProjectileTracerRange  = 0x011D0A30;
     constexpr uintptr_t SettingValue          = 0x4;
     constexpr uintptr_t SettingSizeWidth      = 0x011C73DC;
     constexpr uintptr_t SettingSizeHeight     = 0x011C718C;

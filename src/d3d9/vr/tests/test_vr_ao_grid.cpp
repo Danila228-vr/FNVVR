@@ -351,3 +351,16 @@ TEST_CASE(ao_grid_counts_each_occupied_voxel_once) {
     CHECK(grid.occupied==count);
   }
 }
+
+#include "../vr_game_memory.h"
+
+TEST_CASE(ao_region_cache_accepts_only_complete_reads) {
+  VrGameMemory::ReadRegion r{1024,4096};
+  CHECK(r.covers(1024,4096));
+  CHECK(r.covers(5116,4));
+  CHECK(!r.covers(5117,4));
+  CHECK(!r.covers(1023,1));
+  CHECK(!r.covers(1024,4097));
+  CHECK(!r.covers(UINTPTR_MAX-2,16));
+  CHECK(!VrGameMemory::ReadRegion{}.covers(10,4));
+}

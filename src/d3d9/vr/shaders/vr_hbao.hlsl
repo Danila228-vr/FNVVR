@@ -113,6 +113,8 @@ float volumeAO(float3 cell, float3 n) {
 // Four short taps keep the distant kernel compact even at long draw distances.
 float coarseAO(float3 world, float3 normal) {
     float3 cell = coarseEye.xyz + world*coarseEye.w;
+    float support=tex3Dlod(coarseField,float4(cell*coarseScale.x,0)).r;
+    [branch] if (support<=0.08) return 0;
     float3 helper = abs(normal.z)<0.95 ? float3(0,0,1) : float3(1,0,0);
     float3 u = normalize(cross(helper,normal));
     float3 v = cross(normal,u);
@@ -125,7 +127,6 @@ float coarseAO(float3 world, float3 normal) {
     float d = tex3Dlod(coarseField,float4(centre-v,0)).r;
     // A coarse cell can span an entire bush. Only shade receivers
     // supported by solid geometry, not leaves suspended above the ground.
-    float support=tex3Dlod(coarseField,float4(cell*coarseScale.x,0)).r;
     return (a+b+c+d)*0.25*smoothstep(0.08,0.44,support);
 }
 
@@ -161,19 +162,20 @@ float4 WorldAO(float2 coord : TEXCOORD0) : COLOR0 {
     float occ = 0;
     [branch] if (aoFade.w!=1) occ = contacts(uv,p,n,footprint);
 
-    [branch] if (aoFade.w!=2) {
+    float continuity=1.0-smoothstep(1.0,2.0,max(jumps.x,jumps.y)/limit);
+    [branch] if (aoFade.w!=2 && continuity>0) {
         float3 wn = normalize(toWorld(n));
         // Radial blend about the stereo midpoint, independent of grid snaps.
         float blend = coarseEye.w>0 ? smoothstep(0.65*coarseScale.y,coarseScale.y,distanceToHead) : 0;
         float geom = 0;
         [branch] if (blend<1 && margin>6.0) {
             float support=tex3Dlod(occupancy,float4(cell*eyeCell.w,0)).r;
-            geom = volumeAO(cell,wn)*smoothstep(0.04,0.30,support);
+            [branch] if (support>0.04)
+                geom = volumeAO(cell,wn)*smoothstep(0.04,0.30,support);
             if (coarseEye.w==0) geom *= smoothstep(6.0,18.0,margin);
         }
         [branch] if (blend>0) geom = lerp(geom,coarseAO(world,wn),blend);
         // Reject disconnected depth on either axis without extra Z taps.
-        float continuity=1.0-smoothstep(1.0,2.0,max(jumps.x,jumps.y)/limit);
         occ = max(occ,geom*continuity);
     }
     float fade = saturate((aoFade.y-distanceToHead)/max(aoFade.y-aoFade.x,1e-5));

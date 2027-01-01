@@ -16,7 +16,7 @@ namespace dxvk {
     constexpr uint8_t  CallOpcode = 0xE8;
     constexpr uint32_t CallLength = 5;
 
-    bool isReadable(uintptr_t address, size_t size) {
+    bool isReadable(uintptr_t address, size_t size, VrGameMemory::ReadRegion* region=nullptr) {
       MEMORY_BASIC_INFORMATION info = { };
 
       if (!VirtualQuery(reinterpret_cast<void*>(address), &info, sizeof(info)))
@@ -26,8 +26,10 @@ namespace dxvk {
         return false;
 
       // The range must not leave the region that was just checked
-      uintptr_t regionEnd = reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize;
-      return address + size <= regionEnd;
+      VrGameMemory::ReadRegion result{reinterpret_cast<uintptr_t>(info.BaseAddress),info.RegionSize};
+      if (!result.covers(address,size)) return false;
+      if (region) *region=result;
+      return true;
     }
 
     /**
@@ -124,6 +126,10 @@ namespace dxvk {
     return matches(address, bytes, size);
   }
 
+
+  bool VrGameMemory::queryReadable(uintptr_t address,size_t bytes,ReadRegion& region) {
+    return isReadable(address,bytes,&region);
+  }
 
   bool VrGameMemory::readable(
           uintptr_t             address,

@@ -11,6 +11,7 @@
 #include "vr_game_addresses.h"
 #include "vr_game_memory.h"
 #include "vr_game_nodes.h"
+#include "vr_game_settings.h"
 #include "vr_forearm_cut.h"
 #include "vr_game_space.h"
 #include "vr_hand_fingers.h"
@@ -259,6 +260,37 @@ namespace dxvk {
     void updateObject(uint8_t* object, void* updateData) {
       reinterpret_cast<ObjectUpdateFn>(VrGame::ObjectUpdate)(object, nullptr, updateData);
     }
+
+    float sightDistance(uint8_t* actor,VrVector3 start,VrVector3 axis) {
+      // One Havok pick per single iron-sight shot. A miss leaves a parallel
+      // sight line at distance. No homing, actor search or per-frame picks.
+      constexpr float length=200.f*VrGameUnitsPerMetre;
+      static const bool supported=VrGameMemory::matches(VrGame::PickDataConstruct,
+        VrGame::PickDataConstructPrologue,sizeof(VrGame::PickDataConstructPrologue));
+      if (!supported) return length;
+      using GetPart=uint8_t* (__fastcall*)(uint8_t*,void*);
+      using Filter=uint32_t* (__fastcall*)(uint8_t*,void*,uint32_t*);
+      using Construct=void* (__fastcall*)(void*,void*);
+      using SetFilter=void (__fastcall*)(void*,void*,uint32_t);
+      using SetVector=void (__fastcall*)(void*,void*,const VrVector3*);
+      using Cast=bool (__fastcall*)(uint8_t*,void*,void*);
+      auto cell=reinterpret_cast<GetPart>(VrGame::RefGetParentCell)(actor,nullptr);
+      auto world=cell ? reinterpret_cast<GetPart>(VrGame::CellGetWorld)(cell,nullptr) : nullptr;
+      if (!world) return length;
+      uint32_t filter=0;
+      reinterpret_cast<Filter>(VrGame::GetCollisionFilter)(actor,nullptr,&filter);
+      alignas(16) uint8_t pick[VrGame::PickDataSize]={};
+      auto delta=axis*length;
+      reinterpret_cast<Construct>(VrGame::PickDataConstruct)(pick,nullptr);
+      reinterpret_cast<SetFilter>(VrGame::PickDataSetFilter)(pick,nullptr,(filter&0xffff0000u)|VrGame::LayerItemPick);
+      reinterpret_cast<SetVector>(VrGame::PickDataSetFrom)(pick,nullptr,&start);
+      reinterpret_cast<SetVector>(VrGame::PickDataSetLength)(pick,nullptr,&delta);
+      auto cast=readField<Cast>(readField<const uint8_t*>(world,0),VrGame::WorldPickObjectSlot);
+      if (!cast || !cast(world,nullptr,pick)) return length;
+      float f=readField<float>(pick,VrGame::PickDataHitFraction);
+      return f>0 && f<=1 ? f*length : length;
+    }
+
 
     uint8_t* findObject(uint8_t* root, const char* name) {
       return reinterpret_cast<uint8_t*>(
@@ -772,7 +804,7 @@ namespace dxvk {
       // before the next frame, including after a point-blank impact.
       auto shot = reinterpret_cast<Lookup>(VrGame::FormById)(trace.id);
       if (!shot || uintptr_t(shot)!=trace.instance
-       || !VrGameMemory::readable(uintptr_t(shot),VrGame::ShotRange+sizeof(float))
+       || !VrGameMemory::readable(uintptr_t(shot),VrGame::ShotTravelled+sizeof(float))
        || readField<uint8_t>(shot,VrGame::FormType)!=VrGame::FormTypeMissileProjectile
        || readField<uint32_t>(shot,VrGame::FormId)!=trace.id
        || readField<const uint8_t*>(shot,VrGame::ProjectileShooter)!=player()) {
@@ -815,6 +847,12 @@ namespace dxvk {
           bool                  grip,
           VrFirstPersonMode     mode,
           float                 dt) {
+    // GMST values can be overridden after D3D creation. Wait until the
+    // player actually enters a world, then apply once per process.
+    if (mode==VrFirstPersonMode::Hands && hand && player()) {
+      static const bool configured=[] { VrGameSettings::shotEffects(); return true; }();
+      (void)configured;
+    }
     sampleShots();
     // The right hand also points at the Pip-Boy's screen to touch it
     bool handPosed = mode == VrFirstPersonMode::Hands || mode == VrFirstPersonMode::FreeHands
@@ -951,7 +989,9 @@ namespace dxvk {
     VrVector3 muzzle;
     bool thrown    = g_weaponHand && g_weaponHand->m_throwing && shooter == player();
     bool handAimed = thrown || handMuzzle(shooter, muzzle);
-    bool scoped = false;
+    bool scoped=false, iron=false, precise=false, latched=false;
+    VrGameCameraPose sight={};
+    VrVector3 direction={};
 
     if (thrown) {
       // Along the hand's motion, without the game's spread: the hand
@@ -968,17 +1008,34 @@ namespace dxvk {
       // PiP renders from the muzzle. Never combine that frame's direction
       // with another animation sample's muzzle position.
       auto& hand = *g_weaponHand;
-      scoped = hand.m_scopesEnabled && hand.m_hasScopeLens
-                 && hand.m_scopeKind == VrOpticKind::Scope
-                 && hand.m_scopeShot.matches(weapon) && hand.m_scopeForm == weapon
-                 && hand.m_scopeShot.closeTo(muzzle);
-      if (scoped) muzzle = hand.m_scopeShot.origin;
-      VrHeadAngles aim = vrComputeAimAngles(scoped ? hand.m_scopeShot.forward : hand.m_aimDirection);
+      auto actor=static_cast<uint8_t*>(shooter);
+      auto equipped=hand.weaponForm(actor);
+      bool single=equipped && equipped==weapon && vrPrecisionShot(
+        readField<uint8_t>(equipped,VrGame::WeaponAnimationType),
+        readField<uint8_t>(equipped,VrGame::WeaponNumProjectiles));
+      scoped=hand.m_scopesEnabled && hand.m_hasScopeLens && hand.m_scopeKind==VrOpticKind::Scope
+          && hand.m_scopeForm==weapon && hand.m_sights.take(weapon,muzzle,single,sight,latched);
+      direction=hand.m_aimDirection;
+      if (scoped) {
+        muzzle=sight.position;
+        direction=sight.forward;
+      } else if (single && !hand.m_hasScopeLens && hand.m_iron.weapon==weapon) {
+        const auto& line=hand.m_iron;
+        direction=line.converge(sightDistance(actor,muzzle+line.offset,line.axis));
+        iron=true;
+      }
+      precise=single && (scoped || iron);
+      VrHeadAngles aim=vrComputeAimAngles(direction);
+      if (precise) {
+        // Remove both sources of spread before the engine runs its pick.
+        // Leave the native pellet cone, throw and VATS paths alone.
+        spreadHeading=spreadPitch=0;
+      }
       if (hand.m_hasScopeLens && hand.m_scopeKind == VrOpticKind::Scope && hand.m_scopeShotLogs < 40) {
         ++hand.m_scopeShotLogs;
         VrHeadAngles barrel = vrComputeAimAngles(hand.m_aimDirection);
         constexpr float deg = 57.2957795f;
-        Logger::info(str::format("VR: PiP shot source=", scoped ? "reticle" : "barrel",
+        Logger::info(str::format("VR: PiP shot source=", latched ? "trigger" : scoped ? "reticle" : "barrel",
           " barrel-minus-source deg(right,up)=",
           std::remainder(barrel.yaw - aim.yaw, 6.28318531f) * deg, ",", (aim.pitch - barrel.pitch) * deg,
           " spread deg(right,up)=", spreadHeading * deg, ",", -spreadPitch * deg));
@@ -1001,9 +1058,25 @@ namespace dxvk {
       owner->m_launchAngles = {heading,pitch};
     }
 
-    void* result = reinterpret_cast<ProjectileCreateFn>(g_previousProjectileCreate)(
-      projectile, shooter, target, weapon, x, y, z, heading, pitch,
-      a9, a10, a11, a12, spreadHeading, spreadPitch, a15);
+    void* result=nullptr;
+    auto create=[&] {
+      result=reinterpret_cast<ProjectileCreateFn>(g_previousProjectileCreate)(
+        projectile,shooter,precise ? nullptr : target,weapon,x,y,z,heading,pitch,
+        a9,a10,a11,a12,spreadHeading,spreadPitch,a15);
+    };
+    // Some creation paths query the actor's current projectile node again.
+    // Present the same transform to those paths as to Create and AimProjectile.
+    uint8_t* node=nullptr;
+    if (precise) {
+      auto actor=static_cast<uint8_t*>(shooter);
+      auto getNode=readField<GetProjectileNodeFn>(readField<const uint8_t*>(actor,0),VrGame::RefProjectileNodeSlot);
+      if (getNode) node=getNode(actor,nullptr);
+    }
+    if (node) {
+      auto rotation=owner->m_muzzleRotation;
+      auto turn=vrComputeRotationBetween(vrComputeBarrelDirection(rotation),direction);
+      withNodeAt(node,turn*rotation,muzzle,create);
+    } else create();
 
     if (owner && owner==g_weaponHand) {
       owner->m_handAimedShot = previous;
@@ -1029,8 +1102,8 @@ namespace dxvk {
         };
         hand.m_recoil.fire(form, data, hand.m_twoHanded || hand.m_braced);
         auto shot = static_cast<uint8_t*>(result);
-        if ((scoped || hand.m_ballisticLogs < 48)
-         && VrGameMemory::readable(uintptr_t(shot),VrGame::ShotRange+sizeof(float))
+        if ((precise || scoped || hand.m_ballisticLogs < 48)
+         && VrGameMemory::readable(uintptr_t(shot),VrGame::ShotTravelled+sizeof(float))
          && readField<uint8_t>(shot,VrGame::FormType)==VrGame::FormTypeMissileProjectile
          && readField<void*>(shot,VrGame::ProjectileShooter)==shooter
          && readField<void*>(shot,VrGame::ShotWeapon)==weapon) {
@@ -1041,8 +1114,15 @@ namespace dxvk {
             float old = range;
             auto kind = readField<uint16_t>(base,VrGame::ShotBaseKind);
             auto flags = readField<uint16_t>(base,VrGame::ShotBaseFlags);
-            if (scoped && data.type==WeaponTypeRifle && data.pellets==1)
-              range = vrScopedTravel(old,kind,flags);
+            auto movement=readVector(shot,VrGame::ShotMovement);
+            auto before=movement;
+            const auto flightFlags=readField<uint32_t>(shot,VrGame::ShotFlags);
+            const bool aligned=precise && kind==1 && vrAlignFlight(movement,direction,
+              readField<float>(shot,VrGame::ShotTravelled),(flightFlags&1u)!=0,
+              readField<uint8_t>(shot,VrGame::ProjectileHasImpacted)!=0);
+            if (aligned) writeVector(shot,VrGame::ShotMovement,movement);
+            if (scoped && data.type==WeaponTypeRifle && data.pellets==1 && std::isfinite(old))
+              range=vrScopedTravel(old,kind,flags);
             if (hand.m_ballisticLogs < 48) {
               ++hand.m_ballisticLogs;
               auto id=readField<uint32_t>(shot,VrGame::FormId);
@@ -1052,7 +1132,7 @@ namespace dxvk {
                 if (lookup) {
                   for (auto& trace : hand.m_traces) {
                     if (trace.id) continue;
-                    trace={id,uintptr_t(shot),hand.m_scopePose,0};
+                    trace={id,uintptr_t(shot),sight,0};
                     auto pos=vrShotInScope(trace.scope,readVector(shot,VrGame::RefLocation));
                     Logger::info(str::format("VR: flight id=",id," spawn scope m(right,up,forward)=",
                       pos.x,",",pos.y,",",pos.z));
@@ -1063,7 +1143,9 @@ namespace dxvk {
               Logger::info(str::format("VR: launch scoped=", int(scoped),
                 " id=",id," kind=",unsigned(kind)," baseFlags=",unsigned(flags),
                 " weaponType=",int(data.type)," pellets=",unsigned(data.pellets),
-                " hitscan=", readField<uint32_t>(shot,VrGame::ShotFlags)&1u,
+                " hitscan=",flightFlags&1u," iron=",int(iron)," aligned=",int(aligned),
+                " movement before=",before.x,",",before.y,",",before.z,
+                " after=",movement.x,",",movement.y,",",movement.z,
                 " range m(base,created,final)=",readField<float>(base,VrGame::ShotBaseRange)/VrGameUnitsPerMetre,
                 ",",old/VrGameUnitsPerMetre,",",range/VrGameUnitsPerMetre,
                 " engine delta deg(right,up)=",
@@ -2000,6 +2082,15 @@ namespace dxvk {
         " barrel pitch deg=",-vrComputeAimAngles(m_aimDirection).pitch*DegreesPerRadian));
     }
     placeScope(weapon, muzzle, form, hand, pointedByBothHands, supportInHand);
+    m_iron={};
+    if (!m_hasScopeLens && muzzle && form && type>=WeaponTypePistol && type<WeaponTypeLauncher) {
+      auto sight=findObject(weapon,"##SightingNode");
+      if (!sight) sight=findObject(weapon,"SightingNode");
+      if (sight)
+        m_iron.set(form,readVector(sight,VrGame::ObjectWorldTranslation),
+          vrComputeBarrelDirection(readRotation(sight,VrGame::ObjectWorldRotation)),
+          readVector(muzzle,VrGame::ObjectWorldTranslation),m_aimDirection);
+    }
 
     if (weapon != m_loggedBarrelWeapon) {
       VrHeadAngles barrelAngles = vrComputeAimAngles(m_aimDirection);

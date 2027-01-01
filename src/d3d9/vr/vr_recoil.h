@@ -48,6 +48,8 @@ namespace dxvk {
     const void* owner = nullptr;
     float omega = 30;
     VrShotPulse pulse;
+    bool longGun = false;
+    bool unsupported = false, rapid = false;
     uint32_t sequence = 0x7f4a7c15u;
     unsigned remaining = 0;
 
@@ -84,17 +86,26 @@ namespace dxvk {
       float kick = drive * bounded(inertia, 0.55f, 1.5f) * cycle;
       omega = bounded(28.f - 7.f * power + (d.automatic ? rate * .65f : 0), 15, 42);
       float rise = (pistol ? 6.4f : heavy ? 2.5f : 5.4f) * kick;
-      if (supported) rise *= pistol ? 0.72f : 0.68f;
+      longGun=!pistol;
+      unsupported=longGun && !supported;
+      rapid=d.automatic;
+      // Preserve the old braced response. Triple the free-hand penalty,
+      // not the total recoil. Use the same change for lateral movement.
+      float braced=bounded(rise*(pistol ? .72f : .68f),.2f,11.f);
+      float freeRise=bounded(rise,.2f,11.f);
+      rise=supported ? braced : pistol ? freeRise : braced+3.f*(freeRise-braced);
       // Local axes follow the grip, including cant. No camera shake.
       sequence = sequence * 1664525u + 1013904223u;
       float side = float(sequence >> 8) / 8388608.f - 1.f;
-      float radians = bounded(rise, 0.2f, 11.f) * 0.017453293f;
+      float radians = rise * 0.017453293f;
       pitch.impulse(radians, omega);
       yaw.impulse(radians * 0.16f * side, omega);
-      back.impulse(0.039f * kick * (supported ? 0.84f : 1.f), omega * 1.65f);
+      float push=supported ? .84f : pistol ? 1.f : .84f+3.f*(1.f-.84f);
+      back.impulse(.039f * kick * push, omega * 1.65f);
       float strength = bounded(0.09f + drive * 0.55f + motor * 0.13f, 0.18f, 1.f);
       float ms = bounded(11.f + 26.f * drive + 60.f * bounded(d.duration, 0, 0.4f),
                          10.f, std::min(85.f, 650.f / rate));
+      if (unsupported) strength=std::min(1.f,strength*1.18f);
       pulse = { strength, supported ? strength * (pistol ? 0.44f : 0.68f) : 0.f,
                 int64_t(ms * 1000000.f) };
     }
@@ -109,9 +120,12 @@ namespace dxvk {
       pulse = {};
       // A missed display interval must not consume the entire visible kick.
       dt = out.ns ? bounded(dt, 1.f/240, 1.f/30) : std::max(dt, 0.f);
-      pitch.advance(dt, omega, 0.24f);
-      yaw.advance(dt, omega, 0.055f);
-      back.advance(dt, omega * 1.65f, 0.065f);
+      // Start the first visible frame on the rising part of the impulse,
+      // including when the game fires between two render submissions.
+      if (out.ns && longGun && !pitch.x) dt+=.010f;
+      pitch.advance(dt, omega, unsupported && !rapid ? .33f : .24f);
+      yaw.advance(dt, omega, .055f);
+      back.advance(dt, omega * 1.65f, unsupported && !rapid ? .095f : .065f);
       return out;
     }
 
@@ -122,12 +136,17 @@ namespace dxvk {
     void apply(VrGameCameraPose& pose) const {
       pose.position = pose.position - pose.forward * (back.x * VrGameUnitsPerMetre);
       float c = std::cos(yaw.x), s = std::sin(yaw.x);
+      auto before=pose.forward;
       auto forward = pose.forward * c + pose.right * s;
       pose.right = pose.right * c - pose.forward * s;
       c = std::cos(pitch.x);
       s = std::sin(pitch.x);
       pose.forward = forward * c + pose.up * s;
       pose.up = pose.up * c - forward * s;
+      // Rotate the long gun about the wrist behind the grip. The hand
+      // model and PiP camera both apply this once, independently of HMD pose.
+      if (longGun)
+        pose.position=pose.position+(pose.forward-before)*(.09f*VrGameUnitsPerMetre);
     }
   };
 }
