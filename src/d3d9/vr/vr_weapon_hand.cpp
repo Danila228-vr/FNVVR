@@ -1024,7 +1024,7 @@ namespace dxvk {
         direction=line.converge(sightDistance(actor,muzzle+line.offset,line.axis));
         iron=true;
       }
-      precise=single && (scoped || iron);
+      precise=single && scoped;
       VrHeadAngles aim=vrComputeAimAngles(direction);
       if (precise) {
         // Remove both sources of spread before the engine runs its pick.
