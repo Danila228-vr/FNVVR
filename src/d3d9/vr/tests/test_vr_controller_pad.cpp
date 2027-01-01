@@ -380,3 +380,70 @@ TEST_CASE(barter_hold_repeats_and_deadzone_stops) {
   a.move.x = .18f;
   CHECK(!nav.update(a,.02f).focus);
 }
+
+TEST_CASE(split_inventory_tap_survives_trigger_release) {
+  for (int target : {13,14}) for (int tab : {0,3,4}) {
+    VrBarterNavigation nav;
+    VrPadState p;
+    VrBarterStep tap;
+    tap.focus=target;
+    tap.tab=tab;
+    tap.row=VrGamepadButton::DpadUp;
+    nav.route(p,27-target,tap);
+    CHECK(!p.buttons);
+    CHECK(p.leftTrigger==(target==13 ? 255 : 0));
+    CHECK(p.rightTrigger==(target==14 ? 255 : 0));
+    p={};
+    nav.route(p,target,{});
+    CHECK(!p.buttons && !p.leftTrigger && !p.rightTrigger);
+    nav.route(p,target,{});
+    CHECK(p.buttons==(tab==3 ? VrGamepadButton::DpadRight :
+                      tab==4 ? VrGamepadButton::DpadLeft : VrGamepadButton::DpadUp));
+    p={};
+    nav.route(p,target,{});
+    CHECK(!p.buttons && !p.leftTrigger && !p.rightTrigger);
+  }
+}
+
+TEST_CASE(split_inventory_empty_side_never_moves_other_side) {
+  VrBarterNavigation nav;
+  bool expired=false;
+  for (int i=0;i<20;i++) {
+    VrPadState p;
+    nav.route(p,14,i==0 ? VrBarterStep{13,3,0} : VrBarterStep{});
+    CHECK(!p.buttons && !p.rightTrigger);
+    expired |= nav.timedOut;
+  }
+  CHECK(expired);
+  VrPadState p;
+  nav.route(p,13,{});
+  CHECK(!p.buttons);
+}
+
+TEST_CASE(split_inventory_selection_cancels_pending_scroll) {
+  VrBarterNavigation nav;
+  VrPadState p;
+  nav.route(p,13,{14,0,VrGamepadButton::DpadDown});
+  p={};
+  p.buttons=VrGamepadButton::A;
+  nav.route(p,14,{});
+  CHECK(p.buttons==VrGamepadButton::A && !p.leftTrigger && !p.rightTrigger);
+  p={};
+  nav.route(p,14,{});
+  CHECK(!p.buttons);
+}
+
+TEST_CASE(split_inventory_latest_hand_supersedes_pending_tab) {
+  VrBarterNavigation nav;
+  VrPadState p;
+  nav.route(p,13,{14,3,0});
+  p={};
+  nav.route(p,14,{13,4,0});
+  CHECK(!p.buttons && !p.leftTrigger);
+  nav.route(p,14,{});
+  CHECK(p.leftTrigger && !p.buttons);
+  p={};
+  nav.route(p,13,{});
+  nav.route(p,13,{});
+  CHECK(p.buttons==VrGamepadButton::DpadLeft);
+}

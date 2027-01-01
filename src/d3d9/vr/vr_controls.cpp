@@ -161,14 +161,21 @@ namespace dxvk {
     // game as that trigger while the left laser points at the panel; A
     // stays the gamepad's A away from the wheel's options.
     bool menu = m_context == VrInputContext::Menu;
-    auto barter = menu && state == VrGameStateKind::Menu && input.hasActions
-      ? VrMenuCursor::barterOnTop() : nullptr;
+    int activeList = 0;
+    auto barter = menu && input.hasActions && (state == VrGameStateKind::Menu || state == VrGameStateKind::PipBoy)
+      ? VrMenuCursor::inventoryOnTop(activeList) : 0u;
+    if (barter != m_inventoryMenu) {
+      m_inventoryMenu = barter;
+      m_barter = {};
+      m_focusWarning = false;
+      m_seenInventories = 0;
+      if (barter) Logger::info(barter == VrGame::BarterMenuId
+        ? "VR: split sticks active in barter" : "VR: split sticks active in container");
+    }
     VrBarterStep step;
     if (barter) {
       panel = nullptr;
       step = m_barter.update(actions, dt);
-    } else {
-      m_barter = {};
     }
     bool leftTrigger  = actions.isPressed(VrAction::MenuLeftTrigger);
     bool rightTrigger = actions.isPressed(VrAction::MenuRightTrigger);
@@ -181,7 +188,7 @@ namespace dxvk {
       actions.setPressed(VrAction::MenuRightTrigger, true);
     }
 
-    bool minigame = m_context == VrInputContext::Menu && m_minigamePad.active;
+    bool minigame = !barter && m_context == VrInputContext::Menu && m_minigamePad.active;
 
     // A trigger a mini-game's gesture holds is neither the laser's click
     // nor the gamepad's
@@ -244,8 +251,18 @@ namespace dxvk {
     VrMenuNavigation navigation = m_hotKeyWheelShown ? VrMenuNavigation::HotKeyWheel : VrMenuNavigation::List;
     VrPadState pad = vrComputePadState(actions, m_context, gameBindings(), navigation);
 
-    if (barter && step.focus && VrMenuCursor::focusBarter(barter, step.focus, step.tab))
-      pad.buttons |= step.row;
+    if (barter) {
+      if (step.focus && !(m_seenInventories & (1u << step.focus))) {
+        m_seenInventories |= 1u << step.focus;
+        Logger::info(step.focus == 13 ? "VR: left stick requested player list"
+                                     : "VR: right stick requested other list");
+      }
+      m_barter.route(pad, activeList, step);
+      if (m_barter.timedOut && !m_focusWarning) {
+        Logger::warn("VR: inventory focus not confirmed, list may be empty");
+        m_focusWarning = true;
+      }
+    }
 
     if (minigame)
       vrApplyMinigamePad(pad, m_minigamePad);

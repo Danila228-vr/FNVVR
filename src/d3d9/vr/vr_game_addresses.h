@@ -1093,10 +1093,12 @@ namespace dxvk {
     // player and +D8 from the vendor. DoGamepad changes the active list.
     constexpr uint32_t BarterMenuId = 0x41D;
     constexpr uintptr_t BarterInstance = 0x011D8FA4;
-    constexpr uintptr_t BarterGamepad = 0x0072F4B0;
     constexpr uintptr_t BarterSellList = 0xA8;
-    constexpr uintptr_t BarterBuyList = 0xD8;
-    constexpr uintptr_t BarterActiveList = 0x108;
+    constexpr uint32_t ContainerMenuId = 0x3F0;
+    constexpr uintptr_t ContainerInstance = 0x011D93F8;
+    constexpr uintptr_t ContainerPlayerList = 0x98;
+    // Both menus store two consecutive ListBoxes followed by the active pointer.
+    constexpr uintptr_t InventoryListSize = 0x30;
     constexpr uint32_t  DialogMenuId               = 1009;
     constexpr uint32_t  QuantityMenuId             = 0x3F8;
     constexpr uint32_t  ComputersMenuId            = 0x423;

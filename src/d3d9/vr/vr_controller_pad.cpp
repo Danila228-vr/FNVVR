@@ -150,6 +150,47 @@ namespace dxvk {
     return step;
   }
 
+  // Send native XInput events on separate polls. A trigger release has
+  // priority over the D-pad in GetGamepadInput, so leave a neutral poll.
+  void VrBarterNavigation::route(VrPadState& pad, int active, VrBarterStep step) {
+    timedOut = false;
+    if (pad.buttons) {
+      pending = {};
+      wait = 0;
+      releaseFocus = false;
+      return;
+    }
+    if (step.focus) {
+      if (step.focus != pending.focus) wait = 0;
+      pending = step;
+    }
+    if (releaseFocus) {
+      releaseFocus = false;
+      return;
+    }
+    if (!pending.focus) return;
+    if (active != pending.focus) {
+      if (wait >= 8) {
+        timedOut = true;
+        wait = 0;
+        pending = {};
+        return;
+      }
+      if (wait++ % 4 == 0) {
+        if (pending.focus == 13) pad.leftTrigger = 255;
+        else pad.rightTrigger = 255;
+        releaseFocus = true;
+      }
+      return;
+    }
+    if (pending.tab)
+      pad.buttons |= pending.tab == 4 ? VrGamepadButton::DpadLeft : VrGamepadButton::DpadRight;
+    else
+      pad.buttons |= pending.row;
+    wait = 0;
+    pending = {};
+  }
+
   bool vrRouteMenuX(VrActionState& actions, bool laser, bool& laserHeld) {
     // A held laser click must not become an offer when barter opens.
     laserHeld = actions.isPressed(VrAction::MenuAlternate) && (laser || laserHeld);

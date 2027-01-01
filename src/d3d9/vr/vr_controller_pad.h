@@ -6,6 +6,8 @@
 
 namespace dxvk {
 
+  struct VrPadState;
+
   struct VrBarterStep {
     int focus = 0; // DoGamepad 13 = player, 14 = vendor
     int tab = 0;   // 4 = previous, 3 = next
@@ -17,6 +19,11 @@ namespace dxvk {
     unsigned owner = 0;
     float delay = 0;
     bool rowDown = false;
+    VrBarterStep pending;
+    int wait = 0;
+    bool releaseFocus = false;
+    bool timedOut = false;
+    void route(VrPadState& pad, int active, VrBarterStep step);
     VrBarterStep update(VrActionState& actions, float dt);
   };
 

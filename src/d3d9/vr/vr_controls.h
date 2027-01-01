@@ -437,6 +437,9 @@ namespace dxvk {
     bool                        m_hotKeyWheelShown = false;
     bool                        m_dialogueShown = false;
     VrBarterNavigation          m_barter;
+    uint32_t                    m_inventoryMenu = 0;
+    unsigned                    m_seenInventories = 0;
+    bool                        m_focusWarning = false;
     bool                        m_laserXHeld = false;
     bool                        m_loggedDialogueTurn = false;
     bool                        m_companionWheelShown = false;
