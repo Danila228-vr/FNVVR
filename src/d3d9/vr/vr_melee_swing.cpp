@@ -11,6 +11,7 @@
 #include "vr_game_nodes.h"
 #include "vr_math.h"
 #include "vr_melee_swing.h"
+#include "vr_physics_grab.h"
 
 namespace dxvk {
 
@@ -234,6 +235,168 @@ namespace dxvk {
   }
 
 
+  void VrMeleeSwing::cancelBlade() {
+    m_motion.valid=false;
+    m_touching=0;
+    m_pending=m_wall=m_hasBlade=false;
+    m_pinned=0;
+    m_profile={};
+    m_result={};
+    m_offset={};
+    m_pulse=0;
+    m_swing.reset();
+    m_guard.reset();
+    std::lock_guard<std::mutex> lock(m_guardLock);
+    m_raised={};
+    m_parried=false;
+  }
+
+  VrGameCameraPose VrMeleeSwing::track(VrGameCameraPose target,const VrGameCameraPose& body,
+      const VrBladeProfile& profile,bool supported,float dt) {
+    if (profile.form!=m_profile.form) cancelBlade();
+    bool reset=false;
+    auto pose=m_motion.follow(target,body,profile,supported,dt,reset);
+    if (reset && m_hasBlade) {
+      cancelBlade();
+      pose=m_motion.follow(target,body,profile,supported,dt,reset);
+    }
+    m_profile=profile;
+    m_supported=supported;
+    m_dt=dt;
+    return pose;
+  }
+
+  // Runs in the player update, before the queued world strikes. Never
+  // retain pointers to an actor's scene graph across animation updates.
+  void VrMeleeSwing::physicsStep(uint8_t* player,VrPhysicsGrab& physics) {
+    if (!m_pending) { physics.bladeBodies(player,{},{},0); return; }
+    m_pending=false;
+    auto process=readField<uintptr_t>(uintptr_t(player),VrGame::ActorProcess);
+    using Equipped=uintptr_t (__fastcall*)(uintptr_t,void*);
+    auto entry=process ? virtualFunction<Equipped>(process,VrGame::ProcessWeaponInfoSlot)(process,nullptr) : 0;
+    if (!entry || readField<uintptr_t>(entry,VrGame::InventoryEntryForm)!=m_profile.form ||
+        *reinterpret_cast<const uint32_t*>(VrGame::VatsCameraState)) {
+      physics.bladeBodies(player,{},{},0);
+      cancelBlade();
+      return;
+    }
+    auto actors=*reinterpret_cast<const uintptr_t* const*>(VrGame::ProcessActors);
+    auto end=*reinterpret_cast<const uint32_t*>(VrGame::ProcessHighEnd);
+    if (!actors || end>MaxProcessActors) { physics.bladeBodies(player,{},{},0); cancelBlade(); return; }
+    m_offset=m_offset*std::exp(-32.f*m_dt);
+    float wall=m_objectHit->barrier(player,{m_handle,m_to.b});
+    float time=1.f;
+    VrVector3 stop={};
+    for (float t : {1.f,.5f,0.f}) {
+      VrSegment path={vrBladeAt(m_from,t),vrBladeAt(m_to,t)};
+      if (vrLength(path.b-path.a)<.1f) continue;
+      float f=m_objectHit->barrier(player,path);
+      if (f<time) { time=f; stop=(path.a-path.b)*(1.f-f); }
+    }
+    if (wall<1.f || time<1.f) {
+      m_pinned=0;
+      if (wall<1.f) stop=(m_handle-m_to.b)*(1.f-wall);
+      m_offset=vrBladeLimit(stop,.32f*VrGameUnitsPerMetre);
+      physics.bladeBodies(player,{},{},0);
+      if (!m_wall) {
+        m_pulse=std::clamp(m_swing.speed()*.18f,.15f,1.f);
+        if (m_swing.swinging()) m_objectHit->strike(0,m_from,m_to,m_power,false);
+      }
+      m_wall=true;
+      return;
+    }
+    m_wall=false;
+    physics.bladeBodies(player,m_to.a+m_offset,m_to.b+m_offset,m_dt);
+    if (m_pinned) {
+      for (uint32_t i=0;i<end;++i) {
+        auto a=actors[i];
+        if (!a || readField<uint32_t>(a,VrGame::FormId)!=m_pinned) continue;
+        auto root=virtualFunction<Get3DFn>(a,VrGame::RefGet3DSlot)(a,nullptr);
+        auto bone=root ? vrFindGameObject(root,m_anchor.c_str(),MaxSkeletonDepth) : 0;
+        if (bone && m_pin.solve(readVector(bone,VrGame::ObjectWorldTranslation),m_to,m_offset)) return;
+        auto pull=m_to.b-m_from.b;
+        if (bone && vrDot(pull,m_pin.axis)<-.012f*VrGameUnitsPerMetre)
+          physics.bladePush(a,m_pinned,vrBladeUnit(pull)*(.55f*VrGameUnitsPerMetre),false);
+        break;
+      }
+      m_pinned=0;
+      m_pulse=.34f;
+      m_offset={};
+      return;
+    }
+    // A continuous overlap cannot re-arm a blow, even if the speed
+    // crosses the threshold repeatedly while the hand is inside a body.
+    if (m_touching) {
+      bool overlap=false;
+      for (uint32_t i=0;i<end;++i) {
+        auto a=actors[i];
+        if (!a || readField<uint32_t>(a,VrGame::FormId)!=m_touching) continue;
+        Contact held;
+        overlap=findContact(a,m_to,m_to,held,true);
+        break;
+      }
+      if (!overlap) m_touching=0;
+      return;
+    }
+    if (m_swing.speed()<m_threshold*.5f) return;
+    Contact first;
+    for (uint32_t i=0;i<end;++i) {
+      auto a=actors[i];
+      if (!a || a==uintptr_t(player) || !(virtualFunction<IsActorFn>(a,VrGame::RefIsActorSlot)(a,nullptr)&255)) continue;
+      Contact c;
+      if (!findContact(a,m_from,m_to,c,true)) continue;
+      if (!first.actor || c.time<first.time || (c.time==first.time && c.distance<first.distance)) first=c;
+    }
+    auto actor=first.actor;
+    if (!actor || m_swing.hasHit(reinterpret_cast<void*>(actor))) return;
+    auto impact=vrBladeImpact(m_profile,m_to,vrBladeAt(m_to,first.along)-vrBladeAt(m_from,first.along),
+      first.along,m_dt,m_threshold,m_supported,m_power);
+    if (!impact.strikes()) return;
+    uint32_t id=readField<uint32_t>(actor,VrGame::FormId);
+    auto origin=readVector(first.bone,VrGame::ObjectWorldTranslation);
+    m_touching=id;
+    m_boneName=nodeName(first.bone);
+    first.impact=impact;
+    m_contact=first;
+    m_dealt=Dealt();
+    m_swing.addHit(reinterpret_cast<void*>(actor));
+    m_dealing=true;
+    reinterpret_cast<CombatHitFn>(VrGame::CombatHit)(player,nullptr,reinterpret_cast<void*>(actor),m_power?1:0,nullptr,0);
+    m_dealing=false;
+    m_result={1,m_power};
+    m_pulse=impact.pulse;
+    m_offset=first.hit.direction*(-.035f*VrGameUnitsPerMetre);
+    if (m_loggedHits<MaxLoggedHits) {
+      Logger::info(str::format("VR: physical melee bone=",m_boneName," speed=",impact.speed,
+        " damage=",m_dealt.healthDamage," impulse=",impact.impulse," penetration=",impact.depth));
+      ++m_loggedHits;
+    }
+    if (!m_dealt.seen || !(m_dealt.healthDamage>0)) return;
+    if (impact.depth>0) {
+      m_pinned=id;
+      m_anchor=m_boneName;
+      m_pin={vrBladeUnit(m_to.b-m_to.a),first.hit.location-origin,impact.depth};
+      m_pin.solve(origin,m_to,m_offset);
+    }
+    physics.bladePush(actor,id,first.hit.direction*(impact.impulse*VrGameUnitsPerMetre),impact.stumble);
+  }
+
+  void VrMeleeSwing::incoming(uintptr_t data) {
+    if (!data || readField<uintptr_t>(data,VrGame::HitTarget)!=*reinterpret_cast<const uintptr_t*>(VrGame::Player)
+       || readField<uintptr_t>(data,VrGame::HitProjectile) || readField<uintptr_t>(data,VrGame::HitVatsCommand)) return;
+    auto weapon=readField<uintptr_t>(data,VrGame::HitWeapon);
+    if (!weapon) return;
+    auto type=readField<uint8_t>(weapon,VrGame::WeaponAnimationType);
+    if (type!=1 && type!=2) return;
+    std::lock_guard<std::mutex> lock(m_guardLock);
+    if (vrLength(m_raised.b-m_raised.a)>1.f &&
+        vrBladeParry(m_raised,readVector(data,VrGame::HitLocation),readVector(data,VrGame::HitDirection))) {
+      for (auto field : {VrGame::HitHealthDamage,VrGame::HitLimbDamage})
+        writeField<float>(data,field,readField<float>(data,field)*.2f);
+      m_parried=true;
+    }
+  }
+
   VrMeleeHit VrMeleeSwing::update(
     const VrGameCameraPose*     hand,
     const VrBlade*              blade,
@@ -246,6 +409,7 @@ namespace dxvk {
 
     auto player = *reinterpret_cast<uint8_t* const*>(VrGame::Player);
 
+    if (m_profile.form && (!hand || !blade || !player || automatic)) cancelBlade();
     if (!hand || !blade || !player) {
       m_hasBlade  = false;
       m_automatic = false;
@@ -284,6 +448,20 @@ namespace dxvk {
 
     for (uint32_t i = 0; i < motorHits && m_automatic; i++)
       result.count += hitWithMotor(player, current);
+
+    if (!automatic && m_profile.form && m_objectHit) {
+      std::lock_guard<std::mutex> lock(m_guardLock);
+      m_raised=m_pinned || m_wall ? VrSegment{} : current;
+      if (m_parried) { m_pulse=1.f; m_parried=false; }
+      m_handle=hand->position;
+      m_pending=hadBlade;
+      m_from=previous;
+      m_to=current;
+      m_power=power;
+      result=m_result;
+      m_result={};
+      return result;
+    }
 
     if (!hadBlade || !m_swing.swinging())
       return result;
@@ -438,7 +616,7 @@ namespace dxvk {
   }
 
 
-  bool VrMeleeSwing::findContact(uintptr_t actor, const VrSegment& from, const VrSegment& to, Contact& contact) const {
+  bool VrMeleeSwing::findContact(uintptr_t actor, const VrSegment& from, const VrSegment& to, Contact& contact, bool physical) const {
     VrVector3 location = readVector(actor, VrGame::RefLocation);
     VrVector3 middle   = (to.a + to.b) * 0.5f;
 
@@ -453,7 +631,7 @@ namespace dxvk {
       return false;
 
     bool found = false;
-    uint32_t steps = vrSweepSteps(from, to, MaxSweepStep, MaxSweepSteps);
+    uint32_t steps = vrSweepSteps(from, to, physical ? .018f*VrGameUnitsPerMetre : MaxSweepStep, MaxSweepSteps);
 
     // The bone the blade reaches first in the sweep, the nearest one if
     // several are reached at once
@@ -465,7 +643,10 @@ namespace dxvk {
       if (vrLength(bone.b - bone.a) > MaxBoneLength)
         return false;
 
-      VrSweepContact sweep = vrSweptSegmentContact(from, to, bone, steps, BoneRadius);
+      if (physical && !std::strcmp(nodeName(parent),"Bip01")) return false;
+      float radius=physical ? vrBoneRadius(nodeName(parent))*VrGameUnitsPerMetre : BoneRadius;
+      float reach=radius+(physical ? m_profile.radius*VrGameUnitsPerMetre : 0.f);
+      VrSweepContact sweep = vrSweptSegmentContact(from, to, bone, steps, reach);
 
       if (!sweep.touches)
         return false;
@@ -480,7 +661,7 @@ namespace dxvk {
       contact.time     = sweep.time;
       contact.distance = sweep.distance;
       contact.along    = sweep.along;
-      contact.hit      = vrComputeBladeHit(sweep, BoneRadius);
+      contact.hit      = vrComputeBladeHit(sweep, radius);
       found = true;
       return false;
     });
@@ -508,6 +689,7 @@ namespace dxvk {
       return;
 
     reinterpret_cast<SetTargetedLimbFn>(VrGame::SetTargetedLimb)(hitData, nullptr, projectile);
+    if (g_meleeSwing && !projectile) g_meleeSwing->incoming(hitData);
   }
 
 
@@ -555,6 +737,10 @@ namespace dxvk {
     // player's limb damage multiplier does not apply.
     int32_t partType = reinterpret_cast<GetPartTypeFn>(VrGame::BodyPartGetType)(bodyPart, nullptr);
 
+    if (m_contact.impact.strikes()) {
+      m_dealt.healthDamage*=m_contact.impact.damage;
+      writeField<float>(hitData,VrGame::HitHealthDamage,m_dealt.healthDamage);
+    }
     writeField<int32_t>(hitData, VrGame::HitDamageLimb, partType);
     writeVector(hitData, VrGame::HitLocation, m_contact.hit.location);
     writeVector(hitData, VrGame::HitDirection, m_contact.hit.direction);

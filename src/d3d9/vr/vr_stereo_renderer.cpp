@@ -481,7 +481,9 @@ namespace dxvk {
         if (renderer->m_meleeObjectHit) {
           VrMeleeObjectHit* objectHit = renderer->m_meleeObjectHit.get();
           renderer->m_meleeSwing->setObjectHit(objectHit);
-          renderer->m_physicsGrab->setPlayerUpdateTask([objectHit] (uint8_t* player, float dt) {
+          renderer->m_physicsGrab->setPlayerUpdateTask([objectHit, swing=renderer->m_meleeSwing.get(),
+              grab=renderer->m_physicsGrab.get()] (uint8_t* player, float dt) {
+            swing->physicsStep(player,*grab);
             objectHit->run(player, dt);
           });
         } else {
@@ -2331,7 +2333,7 @@ namespace dxvk {
 
     const VrControllerState& right = input.controllers[uint32_t(VrHand::Right)];
 
-    if (state != VrGameStateKind::InGame || !m_hasReference || m_recentered || !right.isActive || !input.isHeadTracked) {
+    if (m_handsHeldStill || state != VrGameStateKind::InGame || !m_hasReference || m_recentered || !right.isActive || !input.isHeadTracked) {
       m_meleeSwing->update(nullptr, nullptr, false, false, m_gameCameraPose, m_gameCameraPose, dt);
       m_powerCharge.reset();
       m_powerRefusal.reset();
@@ -2346,6 +2348,13 @@ namespace dxvk {
     VrGameCameraPose head = vrComputeEyeCameraPose(m_gameCameraPose,
       vrComputeEyeInReference(m_reference, input.headPose), VrGameUnitsPerMetre);
 
+    bool manual=m_weaponHand->blade() && !m_weaponHand->bladeIsAutomatic();
+    if (manual)
+      hand=m_meleeSwing->track(m_weaponHand->meleeTarget(),m_gameCameraPose,
+        m_weaponHand->bladeProfile(),m_weaponHand->leftHandOnWeapon(),dt);
+    auto visual=hand;
+    if (manual) visual.position=visual.position+m_meleeSwing->correction();
+    m_weaponHand->setMeleePose(manual ? &visual : nullptr);
     VrMeleeHit hit = m_meleeSwing->update(&hand, m_weaponHand->blade(), m_weaponHand->bladeIsAutomatic(),
       charged, head, m_gameCameraPose, dt);
 
@@ -2363,8 +2372,14 @@ namespace dxvk {
       }
     }
 
-    if (hit.count)
-      m_backend.applyHaptic(VrHand::Right, hit.power ? MeleePowerHaptic : MeleeHitHaptic, MeleeHapticDuration);
+    float pulse=manual ? m_meleeSwing->pulse() : 0.f;
+    if (hit.count || pulse>0) {
+      if (hit.power) pulse=MeleePowerHaptic;
+      else if (!pulse) pulse=MeleeHitHaptic;
+      m_backend.applyHaptic(VrHand::Right,pulse,MeleeHapticDuration);
+      if (manual && m_weaponHand->leftHandOnWeapon())
+        m_backend.applyHaptic(VrHand::Left,.72f*pulse,MeleeHapticDuration);
+    }
 
     if (m_powerCharge.charging())
       m_chargeRing->show(vrComputeChargeRingPose(right, input.headPose), m_powerCharge.fill(), m_powerCharge.charged());

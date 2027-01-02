@@ -861,6 +861,27 @@ namespace dxvk {
   }
 
 
+  void VrPhysicsGrab::bladeBodies(uint8_t* player,const VrVector3& base,const VrVector3& tip,float dt) {
+    if (m_handBodies && m_handPush) m_handBodies->blade(player,base,tip,dt);
+  }
+
+  void VrPhysicsGrab::bladePush(uintptr_t target, uint32_t id, VrVector3 velocity, bool heavy) {
+    auto actor=reinterpret_cast<uint8_t*>(target);
+    if (!m_canShove || !canHoldLiving() || !actor ||
+        reinterpret_cast<FormByIdFn>(VrGame::FormById)(id)!=actor ||
+        (virtualFunction<IsDeadFn>(actor,VrGame::ActorIsDeadSlot)(actor,nullptr,0)&255) ||
+        virtualFunction<GetSitStateFn>(actor,VrGame::GetSitStateSlot)(actor,nullptr)) return;
+    if (m_canKnockDown && knockedDown(actor)) return;
+    if (heavy && m_canKnockDown && reinterpret_cast<ActorTestFn>(VrGame::ActorCanKnockDown)(actor,nullptr)
+        && knockDown(actor,velocity)) return;
+    auto controller=reinterpret_cast<GetPartFn>(VrGame::GetCharController)(actor,nullptr);
+    if (controller) {
+      auto move=velocity*.085f;
+      move.z=0;
+      reinterpret_cast<VelocityModFn>(VrGame::ControllerSetVelocityMod)(controller,nullptr,&move,ShoveSeconds);
+    }
+  }
+
   bool VrPhysicsGrab::knockedDown(uint8_t* actor) const {
     return virtualFunction<ActorTestFn>(actor, VrGame::ActorIsKnockedOutSlot)(actor, nullptr);
   }

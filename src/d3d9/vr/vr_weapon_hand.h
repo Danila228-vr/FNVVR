@@ -11,6 +11,7 @@
 #include "vr_grab_fingers.h"
 #include "vr_magazine.h"
 #include "vr_melee.h"
+#include "vr_blade_physics.h"
 #include "vr_pipboy_size.h"
 #include "vr_reload_animation.h"
 #include "vr_scope_game.h"
@@ -437,7 +438,7 @@ namespace dxvk {
      *    two-handed melee weapon
      */
     const VrBlade* blade() const {
-      return m_hasBlade ? &m_blade : nullptr;
+      return m_hasHand && m_hasBlade ? &m_blade : nullptr;
     }
 
     /**
@@ -446,6 +447,21 @@ namespace dxvk {
      * Automatic melee weapons (chainsaw, thermic lance...) run while the
      * attack control is held, see findings/melee.md §11.
      */
+    const VrBladeProfile& bladeProfile() const { return m_bladeProfile; }
+    VrGameCameraPose meleeTarget() const {
+      if (m_hasOtherHand && m_twoHanded && m_bladeProfile.longGrip && m_grip) {
+        auto support=VrBladeMotion::worldDir(m_hand,m_bladeSupport);
+        auto target=m_otherHand.position-m_hand.position;
+        if (vrLength(target)>.065f*VrGameUnitsPerMetre && vrLength(support)>1.f)
+          return vrComputeTwoHandedPose(m_hand,support,target);
+      }
+      return m_hand;
+    }
+    void setMeleePose(const VrGameCameraPose* pose) {
+      m_hasMeleePose=pose!=nullptr;
+      if (pose) m_meleePose=*pose;
+    }
+
     bool bladeIsAutomatic() const {
       return m_hasBlade && m_bladeAutomatic;
     }
@@ -962,6 +978,10 @@ namespace dxvk {
     // Blade of the held melee weapon, in the hand's frame, and whether the
     // weapon is in the hand this frame
     VrBlade          m_blade;
+    VrBladeProfile   m_bladeProfile;
+    VrVector3        m_bladeSupport={};
+    VrGameCameraPose m_meleePose={};
+    bool             m_hasMeleePose=false;
     bool             m_bladeMeasured = false;
     bool             m_hasBlade = false;
     bool             m_bladeAutomatic = false;

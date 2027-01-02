@@ -7,6 +7,8 @@
 #include "vr_game_memory.h"
 #include "vr_game_space.h"
 #include "vr_hand_body.h"
+#include <cmath>
+#include <algorithm>
 #include "vr_math.h"
 
 namespace dxvk {
@@ -138,7 +140,25 @@ namespace dxvk {
     const VrVector3*            position,
           bool                  free,
           float                 dt) {
-    Body& body = m_bodies[uint32_t(hand)];
+    moveBody(m_bodies[uint32_t(hand)],player,hand,position,free,dt,Radius);
+  }
+
+  void VrHandBodies::blade(uint8_t* player,const VrVector3& base,const VrVector3& tip,float dt) {
+    constexpr float radius=.032f;
+    float length=vrLength(tip-base)/VrGameUnitsPerMetre;
+    unsigned count=length>0 && length<3.f && dt>0
+      ? std::min(BladeCount,1u+unsigned(std::ceil(length/(2*radius)))) : 0;
+    for (unsigned i=0;i<count;++i) {
+      auto point=base+(tip-base)*((i+.5f)/count);
+      moveBody(m_bodies[VrHandCount+i],player,VrHand::Right,&point,true,dt,radius);
+    }
+    for (unsigned i=count;i<m_activeBlade;++i)
+      halt(m_bodies[VrHandCount+i]);
+    m_activeBlade=count;
+  }
+
+  void VrHandBodies::moveBody(Body& body,uint8_t* player,VrHand hand,
+      const VrVector3* position,bool free,float dt,float radius) {
     float scale = havokScale();
 
     uint8_t* bhkWorld = nullptr;
@@ -174,7 +194,7 @@ namespace dxvk {
       if (reinterpret_cast<IsBatchingAddsFn>(VrGame::WorldIsBatchingAdds)(bhkWorld, nullptr))
         return;
 
-      if (!make(body, target, filter | VrGame::FilterNoCollision))
+      if (!make(body, target, filter | VrGame::FilterNoCollision,radius))
         return;
 
       virtualFunction<AddFn>(body.object, VrGame::RigidBodyAddSlot)(body.object, nullptr, bhkWorld);
@@ -248,14 +268,14 @@ namespace dxvk {
   }
 
 
-  bool VrHandBodies::make(Body& body, const VrVector3& position, uint32_t filter) {
+  bool VrHandBodies::make(Body& body, const VrVector3& position, uint32_t filter,float radius) {
     void* shapeMemory = reinterpret_cast<NiNewFn>(VrGame::NiNew)(VrGame::SphereShapeSize);
 
     if (!shapeMemory)
       return false;
 
     void* shape = reinterpret_cast<SphereConstructFn>(VrGame::SphereShapeConstruct)(
-      shapeMemory, nullptr, Radius * VrGameUnitsPerMetre, true);
+      shapeMemory, nullptr, radius * VrGameUnitsPerMetre, true);
     writeField<uint32_t>(shape, VrGame::ShapeMaterial, VrGame::MaterialSkin);
     assign(body.shape, shape);
 

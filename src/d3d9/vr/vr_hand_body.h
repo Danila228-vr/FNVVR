@@ -82,6 +82,7 @@ namespace dxvk {
      */
     bool leaveWorld(const uint8_t* world);
 
+    void blade(uint8_t* player,const VrVector3& base,const VrVector3& tip,float dt);
   private:
 
     struct Body {
@@ -94,12 +95,15 @@ namespace dxvk {
 
     VrHandBodies() = default;
 
-    std::array<Body, VrHandCount> m_bodies;
+    static constexpr unsigned BladeCount=12;
+    std::array<Body, VrHandCount+BladeCount> m_bodies;
+    unsigned m_activeBlade=0;
+    void moveBody(Body& body,uint8_t* player,VrHand hand,const VrVector3* position,bool free,float dt,float radius);
 
     bool m_loggedCreated = false;
     bool m_loggedFailed  = false;
 
-    bool make(Body& body, const VrVector3& position, uint32_t filter);
+    bool make(Body& body, const VrVector3& position, uint32_t filter,float radius);
 
     void drop(Body& body);
 

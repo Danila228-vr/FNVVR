@@ -1,6 +1,9 @@
 #pragma once
 
 #include <array>
+#include <mutex>
+#include <string>
+#include "vr_blade_physics.h"
 #include <atomic>
 #include <memory>
 
@@ -176,13 +179,34 @@ namespace dxvk {
       return m_guard.guarding();
     }
 
+    void physicsStep(uint8_t* player, class VrPhysicsGrab& physics);
+    VrGameCameraPose track(VrGameCameraPose target,const VrGameCameraPose& body,
+      const VrBladeProfile& profile,bool supported,float dt);
+    VrVector3 correction() const { return m_offset; }
+    float pulse() { float p=m_pulse; m_pulse=0; return p; }
   private:
+    VrBladeMotion m_motion;
+    VrBladeProfile m_profile;
+    VrBladePin m_pin;
+    uint32_t m_pinned=0,m_touching=0;
+    std::string m_boneName, m_anchor;
+    VrVector3 m_offset={},m_handle={};
+    VrSegment m_from={},m_to={};
+    bool m_pending=false,m_power=false,m_supported=false,m_wall=false;
+    float m_dt=0,m_threshold=2,m_pulse=0;
+    VrMeleeHit m_result;
+    std::mutex m_guardLock;
+    VrSegment m_raised={};
+    bool m_parried=false;
+    void incoming(uintptr_t data);
+    void cancelBlade();
+
 
     /// How long a fist counts as punching after it slows down, in seconds
     constexpr static float PunchGrace = 0.3f;
 
     VrMeleeSwing(const VrSwingConfig& config, bool motorFound, std::unique_ptr<VrBareHand> bareHand)
-    : m_swing(config), m_motorFound(motorFound), m_bareHand(std::move(bareHand)),
+    : m_threshold(config.hitSpeed), m_swing(config), m_motorFound(motorFound), m_bareHand(std::move(bareHand)),
       m_fistSwings({ VrSwingTracker(config), VrSwingTracker(config) }) { }
 
     /**
@@ -196,6 +220,7 @@ namespace dxvk {
       /// Fraction of the blade that touched, 0 at the hand, 1 at the tip
       float      along = 0.0f;
       VrBladeHit hit;
+      VrBladeImpact impact;
     };
 
     VrSwingTracker m_swing;
@@ -259,7 +284,7 @@ namespace dxvk {
 
     uint32_t hitWithMotor(uint8_t* player, const VrSegment& blade);
 
-    bool findContact(uintptr_t actor, const VrSegment& from, const VrSegment& to, Contact& contact) const;
+    bool findContact(uintptr_t actor, const VrSegment& from, const VrSegment& to, Contact& contact, bool physical=false) const;
 
     bool setTargetedLimb(uintptr_t hitData, void* projectile);
 

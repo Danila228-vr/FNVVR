@@ -370,3 +370,47 @@ TEST_CASE(melee_fist_strikes_ahead_of_the_grip) {
   checkVector(fist.a, 0.0f, 0.0f, 0.0f);
   CHECK(fist.b.y > 0.05f * M && fist.b.y < 0.15f * M);
 }
+
+#include "../vr_blade_physics.h"
+
+TEST_CASE(blade_impact_depends_on_direction_and_contact_speed) {
+  auto knife=VrBladeProfile::classify(1,"CombatKnife.nif",1,false,false);
+  auto hammer=VrBladeProfile::classify(2,"SuperSledge.nif",20,true,false);
+  VrSegment edge={{},{0,M,0}};
+  auto strike=[&](VrBladeProfile p,VrVector3 v) {
+    return vrBladeImpact(p,edge,v*(M/72),1.f,1.f/72,2,true,false);
+  };
+  CHECK(strike(knife,{0,2,0}).kind==VrStrike::Thrust);
+  CHECK(strike(knife,{3,0,0}).kind==VrStrike::Cut);
+  CHECK(!strike(knife,{0,-3,0}).strikes());
+  CHECK(!strike(knife,{0,.2f,0}).strikes());
+  CHECK(strike(hammer,{6,0,0}).stumble);
+  CHECK(!strike(knife,{0,25,0}).strikes());
+}
+TEST_CASE(blade_pin_follows_anchor_and_releases) {
+  VrBladePin pin={{0,1,0},{},.05f*M};
+  VrVector3 out;
+  CHECK(pin.solve({0,M,0},{{},{0,1.08f*M,0}},out));
+  CHECK_NEAR(out.y,-.03f*M,.001f);
+  CHECK(!pin.solve({0,M,0},{{},{0,.8f*M,0}},out));
+  CHECK(!pin.solve({0,M,0},{{},{M,M,0}},out));
+}
+TEST_CASE(blade_parry_needs_intersection) {
+  VrSegment blade={{-M,0,0},{M,0,0}};
+  CHECK(vrBladeParry(blade,{0,.3f*M,0},{0,1,0}));
+  CHECK(!vrBladeParry(blade,{0,.3f*M,M},{0,1,0}));
+}
+TEST_CASE(blade_motion_rejects_tracking_jump_and_follows_body) {
+  VrBladeMotion motion;
+  bool reset=false;
+  auto body=northFacing({});
+  motion.follow(body,body,{},false,.014f,reset);
+  CHECK(reset);
+  auto turn=upPointing({M,M,M});
+  auto pose=motion.follow(turn,turn,{},false,.014f,reset);
+  CHECK(!reset);
+  checkVector(pose.position,M,M,M);
+  checkVector(pose.right,1,0,0);
+  motion.follow(body,turn,{},false,.014f,reset);
+  CHECK(reset);
+}

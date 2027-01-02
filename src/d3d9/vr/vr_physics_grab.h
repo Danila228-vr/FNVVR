@@ -245,6 +245,8 @@ namespace dxvk {
       return m_corrections[uint32_t(hand)].valid && held.fitted ? &held.fingers : nullptr;
     }
 
+    void bladeBodies(uint8_t* player,const VrVector3& base,const VrVector3& tip,float dt);
+    void bladePush(uintptr_t target, uint32_t id, VrVector3 velocity, bool heavy);
   private:
 
     struct HandInput {
