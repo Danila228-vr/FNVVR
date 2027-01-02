@@ -324,3 +324,34 @@ void ScaleScenePS(float2 uv : TEXCOORD0, out float4 color : COLOR0, out float de
     depth = tex2Dlod(sceneZ,float4(uv,0,0)).r;
     color = tex2Dlod(field,float4(uv,0,0));
 }
+
+// Analytic contact field of a rigid world-space oriented box. The depth
+// buffer locates the receiving surface only. No neighbour depth search,
+// history, actor dependency or voxel support test for the occluder.
+float4 PropAO(float2 uv:TEXCOORD0, float4 centre:TEXCOORD1, float4 ax:TEXCOORD2,
+              float4 ay:TEXCOORD3, float4 az:TEXCOORD4) : COLOR0 {
+    float3 p=positionAt(uv);
+    float3 world=toWorld(p);
+    float3 delta=centre.xyz-world;
+    float3 local=float3(dot(delta,ax.xyz),dot(delta,ay.xyz),dot(delta,az.xyz));
+    float3 extent=float3(ax.w,ay.w,az.w);
+    float3 gap=abs(local)-extent;
+    float dist=length(max(gap,0));
+    // Reject the interior of the shape, including its own visible faces.
+    [branch] if (p.z<=0 || dist>=centre.w || max(gap.x,max(gap.y,gap.z))<-.04) return 1;
+    float jump;
+    float3 dx=tangentAt(uv,p,float2(pixel.x,0),jump);
+    float3 dy=tangentAt(uv,p,float2(0,pixel.y),jump);
+    float3 n=cross(dx,dy);
+    float len2=dot(n,n);
+    [branch] if (len2<1e-14) return 1;
+    n=toWorld(n*(dot(n,p)>0 ? -1:1)*rsqrt(len2));
+    float3 normal=float3(dot(n,ax.xyz),dot(n,ay.xyz),dot(n,az.xyz));
+    float height=dot(normal,local);
+    float radius=dot(abs(normal),extent);
+    float facing=saturate(height/max(.06,radius*.65));
+    float fade=saturate((aoFade.y-length(world+eyeOffset.xyz))/max(.001,aoFade.y-aoFade.x));
+    float weight=1-smoothstep(0,centre.w,dist);
+    float shade=min(.48,aoFade.z*.22)*weight*facing*fade;
+    return float4(1-shade,1-shade,1-shade,1);
+}

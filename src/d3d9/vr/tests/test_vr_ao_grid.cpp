@@ -450,3 +450,56 @@ TEST_CASE(ao_prop_mesh_and_floor_survive_overlay_motion) {
     CHECK(original==g.density);
   }
 }
+
+#include "../vr_prop_ao.h"
+
+TEST_CASE(prop_ao_cap_keeps_thickness_on_same_cell_as_table) {
+  VrVector3 cap[]={{-1,-1,0},{1,1,.16f},{-1,1,.16f}};
+  VrPropBounds local;
+  CHECK(local.fit(cap,3));
+  VrPropBox box;
+  CHECK(box.place(local,{1,0,0,0,1,0,0,0,1,0,0,24,1}));
+  CHECK_NEAR(box.centre.z,24.08f,.0001f);
+  CHECK_NEAR(box.axes[2].extent,.08f,.0001f);
+  CHECK(box.reach>1);
+  CHECK_NEAR(box.centre.z-box.axes[2].extent,24,.0001f);
+}
+
+TEST_CASE(prop_ao_rifle_tracks_rotation_and_scale) {
+  VrPropBounds local={{2,0,0},{30,2,1}};
+  VrPropBox box;
+  CHECK(box.place(local,{0,-1,0,1,0,0,0,0,1,12,16,24,.75f}));
+  CHECK_NEAR(box.centre.x,12,.0001f);
+  CHECK_NEAR(box.centre.y,17.5f,.0001f);
+  CHECK_NEAR(box.axes[0].dir.y,1,.0001f);
+  CHECK_NEAR(box.axes[0].extent,22.5f,.0001f);
+  CHECK(box.reach<3);
+  CHECK(box.place(local,{1,0,0,0,1,0,0,0,1,-200,0,10,1}));
+  CHECK_NEAR(box.centre.x,-198,.0001f);
+}
+
+TEST_CASE(prop_ao_glass_stereo_footprint_with_asymmetric_frusta) {
+  float view[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+  VrPropBox box;
+  CHECK(box.place({{},{2,5,2}},{1,0,0,0,1,0,0,0,1,6,3,200,1}));
+  for (float sign:{-1.f,1.f}) {
+    VrDepthProjection ray={-1+sign*.15f,1,2,-2,0,1};
+    VrVector3 eye={sign*2,0,0};
+    float uv[4];
+    CHECK(box.rect(view,ray,eye,uv));
+    float u=((6-eye.x)/200-ray.left)/ray.width;
+    CHECK(uv[0]<u && uv[2]>u && uv[1]<.5f && uv[3]>.5f);
+    CHECK(!box.rect(view,ray,{0,0,300},uv));
+    CHECK(!box.rect(view,ray,{500,0,0},uv));
+    CHECK(!box.rect(view,ray,{500,0,200},uv));
+  }
+}
+
+TEST_CASE(prop_ao_rejects_malformed_mesh_data) {
+  VrVector3 bad[]={{},{1,2,3},{NAN,0,0}};
+  VrPropBounds local;
+  CHECK(!local.fit(bad,3));
+  CHECK(!local.fit(nullptr,3));
+  VrPropBox box;
+  CHECK(!box.place({{},{1,2,3}},{}));
+}

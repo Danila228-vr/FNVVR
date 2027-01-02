@@ -2,6 +2,7 @@
 
 #include "../d3d9_include.h"
 #include "vr_ao_scene.h"
+#include "vr_prop_ao.h"
 #include "vr_sun.h"
 #include "vr_graphics.h"
 #include "../../util/com/com_pointer.h"
@@ -58,6 +59,11 @@ namespace dxvk {
     Com<IDirect3DSurface9> m_surface[2];
     Com<IDirect3DStateBlock9> m_state;
     VrAoScene m_scene, m_farScene;
+    struct PropVertex { float x,y,z,w,u,v; VrPropBox box; };
+    VrPropAo m_props;
+    std::vector<PropVertex> m_propVertices;
+    Com<IDirect3DPixelShader9> m_propShader;
+    bool drawProps(const VrOcclusionView& view,const VrDepthProjection& ray,VrVector3 eye);
     VrAoRefresh m_farRefresh;
     VrLightingBudget m_budget;
     bool m_expensive=false;

@@ -1,3 +1,4 @@
+#include "vr_prop_ao.h"
 #include "vr_mesh_reader.h"
 #include "vr_ao_scene.h"
 #include "vr_game_nodes.h"
@@ -225,5 +226,86 @@ namespace dxvk {
     entry.seen=true;
     m_worker.job.shapes.push_back(&entry);
     return true;
+  }
+
+  void VrPropAo::update(VrVector3 eye,float range,unsigned frame) {
+    boxes.clear();
+    nodes=fallback=0;
+    static const bool lookup=VrGameMemory::matchesUnlessRewritten(VrGame::FindReferenceFor3D,
+      VrGame::FindReferenceFor3DPrologue,sizeof(VrGame::FindReferenceFor3DPrologue));
+    using Find=uintptr_t (__cdecl*)(uintptr_t);
+    auto visit=[&](auto&& self,uintptr_t obj,unsigned depth,bool item,bool fixed)->void {
+      if (!obj || depth>32 || nodes>=24000 || boxes.size()>=2048) return;
+      ++nodes;
+      if (depth && (vrMeshRead<uint32_t>(obj,VrGame::ObjectFlags)&VrGame::ObjectAppCulled)) return;
+      auto bound=vrMeshRead<uintptr_t>(obj,VrGame::ObjectWorldBound);
+      float r=bound ? vrMeshRead<float>(bound,12) : 0;
+      VrVector3 centre=bound ? vrMeshRead<VrVector3>(bound,0) : VrVector3{};
+      if (depth && r>0) {
+        float limit=range+r+10;
+        auto delta=centre-eye;
+        if (vrDot(delta,delta)>limit*limit) return;
+      }
+      // Use the owning reference, including transparent clutter with
+      // generic NIF names. Never stamp actor attachments or helpers.
+      if (depth && !item && (depth==1 || vrMeshRead<uintptr_t>(obj,VrGame::ObjectCollision))) {
+        bool collision=vrMeshRead<uintptr_t>(obj,VrGame::ObjectCollision)!=0;
+        auto ref=lookup && (!fixed || collision) ? reinterpret_cast<Find>(VrGame::FindReferenceFor3D)(obj) : 0;
+        auto base=ref ? vrMeshRead<uintptr_t>(ref,VrGame::RefBaseForm) : 0;
+        if (base) {
+          auto type=vrMeshRead<uint8_t>(base,VrGame::FormType);
+          if (type==0x2a || type==0x2b || type==VrGame::FormTypeCharacter || type==VrGame::FormTypeCreature) return;
+          for (auto inventory:VrGame::InventoryFormTypes) item|=type==inventory;
+          // A resolved non-inventory static reference cannot own a loose item.
+          if (!item && fixed) return;
+        }
+        if (!fixed && collision && !base && r>0 && r<=80) item=true;
+      }
+      if (vrMeshKind(obj,VrGame::NiNodeRtti)) {
+        auto children=vrMeshRead<const uintptr_t*>(obj,VrGame::NodeChildren);
+        auto count=vrMeshRead<uint16_t>(obj,VrGame::NodeChildCount);
+        for (unsigned i=0;children && i<count && nodes<24000 && boxes.size()<2048;++i)
+          self(self,children[i],depth+1,item,fixed);
+        return;
+      }
+      if (!item || !vrMeshKind(obj,VrGame::NiGeometryRtti) ||
+          vrLeafGeometry(vrMeshRead<const char*>(obj,VrGame::ObjectName))) return;
+      auto shader=vrMeshRead<uintptr_t>(obj,VrGame::GeometryShaderProperty);
+      if (shader && !vrOpaqueCaster(vrMeshRead<uint32_t>(shader,VrGame::BsShaderType),0)) return;
+      auto data=vrMeshRead<uintptr_t>(obj,VrGame::GeometryModelData);
+      auto& c=cache[obj];
+      if (c.frame==frame) return;
+      auto count=data ? unsigned(vrMeshRead<uint16_t>(data,VrGame::GeometryDataVertexCount)) : 0u;
+      auto points=data ? vrMeshRead<uintptr_t>(data,VrGame::GeometryDataVertices) : 0;
+      auto buffer=data ? vrMeshRead<uintptr_t>(data,VrGame::GeometryBuffer) : 0;
+      if (!c.data || c.data!=data || c.vertices!=points || c.buffer!=buffer || c.count!=count) {
+        c={};
+        const VrVector3* src=nullptr;
+        if (count>=3 && points && VrGameMemory::readable(points,count*sizeof(VrVector3)))
+          src=reinterpret_cast<const VrVector3*>(points);
+        else if (count>=3 && vrPackedVertices(data,count,scratch)) src=scratch.data();
+        if (c.bounds.fit(src,count)) {
+          c.data=data; c.vertices=points; c.buffer=buffer; c.count=count;
+        }
+      }
+      c.frame=frame;
+      VrPropBox box;
+      if (!c.data || !box.place(c.bounds,vrMeshRead<std::array<float,13>>(obj,VrGame::ObjectWorldRotation))) {
+        if (!(r>.2f && r<=64 && std::isfinite(vrDot(centre,centre)))) return;
+        float a=.55f*r;
+        box={centre,std::clamp(a,1.25f,8.f),{{{1,0,0},a},{{0,1,0},a},{{0,0,1},a}}};
+        ++fallback;
+      }
+      boxes.push_back(box);
+    };
+    // Give loose items in every loaded cell priority over nested static groups.
+    std::vector<uintptr_t> fixedGroups;
+    vrVisitCells(false,[&](uintptr_t node,bool fixed){
+      if (fixed) fixedGroups.push_back(node);
+      else visit(visit,node,0,false,false);
+    });
+    for (auto node:fixedGroups) visit(visit,node,0,false,true);
+    for (auto it=cache.begin();it!=cache.end();)
+      if (it->second.frame!=frame) it=cache.erase(it); else ++it;
   }
 }

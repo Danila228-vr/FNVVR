@@ -289,6 +289,8 @@ namespace dxvk {
       Logger::info("VR: world AO and sunlight disabled by graphics settings");
       return;
     }
+    if (m_useAo && !loadShader(device,L"props",&m_propShader))
+      Logger::warn("VR: worldao_props.cso missing, small object contacts unavailable");
     const wchar_t* tier = m_size <= 512 ? L"low" : m_size <= 1024 ? L"medium" : L"high";
     if (!loadShader(device, tier, &m_geometry) || !loadShader(device, L"filter", &m_filter)
      || !loadShader(device, L"composite", &m_composite)) {
@@ -328,6 +330,31 @@ namespace dxvk {
         && SUCCEEDED(m_device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(Vertex)));
   }
 
+  bool VrWorldAo::drawProps(const VrOcclusionView& view,const VrDepthProjection& ray,VrVector3 eye) {
+    m_propVertices.clear();
+    for (auto box:m_props.boxes) {
+      float uv[4];
+      if (!box.rect(view.view,ray,eye,uv)) continue;
+      box.centre=box.centre-eye;
+      for (int i:{0,1,2,2,1,3}) {
+        float u=uv[(i&1)*2],v=uv[1+(i&2)];
+        m_propVertices.push_back({u*m_width-.5f,v*m_height-.5f,0,1,u,v,box});
+      }
+    }
+    if (m_propVertices.empty()) return true;
+    static_assert(sizeof(PropVertex)==22*sizeof(float));
+    constexpr DWORD format=D3DFVF_XYZRHW | D3DFVF_TEX5 | D3DFVF_TEXCOORDSIZE4(1)
+      | D3DFVF_TEXCOORDSIZE4(2) | D3DFVF_TEXCOORDSIZE4(3) | D3DFVF_TEXCOORDSIZE4(4);
+    for (DWORD i=1;i<=4;++i) {
+      m_device->SetTextureStageState(i,D3DTSS_TEXCOORDINDEX,i);
+      m_device->SetTextureStageState(i,D3DTSS_TEXTURETRANSFORMFLAGS,D3DTTFF_DISABLE);
+    }
+    return SUCCEEDED(m_device->SetFVF(format))
+      && SUCCEEDED(m_device->SetPixelShader(m_propShader.ptr()))
+      && SUCCEEDED(m_device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,UINT(m_propVertices.size()/3),
+          m_propVertices.data(),sizeof(PropVertex)));
+  }
+
   void VrWorldAo::beginFrame(VrVector3 centre, double elapsedMs, double periodMs) {
     m_expensive=periodMs>0 && elapsedMs>periodMs*.32;
     m_aoFrameMs=0;
@@ -359,6 +386,7 @@ namespace dxvk {
     auto player=vrMeshRead<uintptr_t>(VrGame::Player,0);
     auto cell=player ? vrMeshRead<uintptr_t>(player,VrGame::RefParentCellOffset) : 0;
     auto start=std::chrono::steady_clock::now();
+    if (m_propShader) m_props.update(centre,m_fade.end,m_frame);
     auto valid=[&](const VrAoRefresh& r,float radius) {
       auto delta=centre-r.centre;
       return r.frame && r.root==root && r.cell==cell && vrDot(delta,delta)<radius*radius;
@@ -417,7 +445,7 @@ namespace dxvk {
     m_gridMs+=m_aoFrameMs;
     // A far-only contact still needs the fine grid for the blend.
     bool populated=(m_nearReady && m_scene.filled) || (m_farReady && m_farScene.filled);
-    m_ready=m_sunSize || populated || m_options.index[VrGraphics::Mode]!=1;
+    m_ready=m_sunSize || !m_props.boxes.empty() || populated || m_options.index[VrGraphics::Mode]!=1;
     if (m_frame == 1 || m_frame == 90 || !(m_frame % 900)) {
       const auto& field = m_scene.grid.density;
       auto filled = m_scene.filled;
@@ -425,6 +453,7 @@ namespace dxvk {
         m_fade.start, " to ", m_fade.end, " sun range setting ", m_sunRange, " units, occupied cells ", filled, "/", field.size(),
         ", far pitch ",m_farReady ? m_farScene.grid.pitch : 0.f,
         ", far decoded ",m_farReady ? m_farScene.stats.decoded : 0u,
+        ", rigid AO boxes ",m_props.boxes.size(),", bounds fallback ",m_props.fallback,
         ", far occupied ",m_farScene.filled,", prop proxies ",m_scene.stats.proxies,"/",m_farScene.stats.proxies,
         ", groups ",m_scene.stats.groups,", opaque ",m_scene.stats.shapes,", unsupported ",m_scene.stats.unsupported,
         ", missing buffers ",m_scene.stats.missing,", decoded ",m_scene.stats.decoded,
@@ -461,10 +490,11 @@ namespace dxvk {
     if (!m_size || !m_ready) return;
     bool volume=m_useAo && m_nearReady && m_options.index[VrGraphics::Mode]!=2
         && (m_scene.filled || (m_farReady && m_farScene.filled));
+    bool props=m_useAo && m_options.index[VrGraphics::Mode]!=2 && !m_props.boxes.empty();
     bool useAO=m_useAo && (volume || m_options.index[VrGraphics::Mode]!=1);
     // The first eye already established that this pair has no sunlight.
     // Avoid a second state capture and potentially a full MSAA depth resolve.
-    if (!useAO && (!m_sunSize || m_sun.inactiveFor(m_frame))) return;
+    if (!useAO && !props && (!m_sunSize || m_sun.inactiveFor(m_frame))) return;
     Com<IDirect3DSurface9> rt[4], ds;
     D3DSURFACE_DESC color = {}, depth = {};
     if (FAILED(m_device->GetRenderTarget(0, &rt[0])) || !rt[0] || FAILED(rt[0]->GetDesc(&color))
@@ -531,7 +561,7 @@ namespace dxvk {
       m_device->SetRenderState(D3DRS_MULTISAMPLEMASK, 0xffffffffu);
       m_device->SetRenderState(D3DRS_COLORWRITEENABLE, 7);
       if (m_sunSize) m_sun.update(m_device,m_frame,m_sunRange,m_sunSize,m_expensive ? std::max(m_aoFrameMs,1.5) : m_aoFrameMs);
-      if (!useAO && !m_sun.active()) return true;
+      if (!useAO && !props && !m_sun.active()) return true;
       if (FAILED(m_device->SetFVF(D3DFVF_XYZRHW | D3DFVF_TEX1))) return false;
       for (DWORD i = 0; i < 2; ++i) {
         m_device->SetSamplerState(i, D3DSAMP_MINFILTER, D3DTEXF_POINT);
@@ -614,7 +644,12 @@ namespace dxvk {
       m_device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
       m_device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ZERO);
       m_device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_SRCCOLOR);
-      return pass(rt[0].ptr(), m_ao[0].ptr(), m_composite.ptr(), m_width, m_height);
+      if (!pass(rt[0].ptr(), m_ao[0].ptr(), m_composite.ptr(), m_width, m_height)) return false;
+      if (!props) return true;
+      // The analytic pass also works before the first volume upload.
+      float fade[]={m_fade.start,m_fade.end,m_options.strength(),1.f};
+      return SUCCEEDED(m_device->SetPixelShaderConstantF(8,fade,1))
+          && drawProps(view,projection,position);
     };
     bool drawn = render();
     if (drawn) ++m_draws;
