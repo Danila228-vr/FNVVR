@@ -103,8 +103,11 @@ float volumeAO(float3 cell, float3 n) {
     // Bring the innermost taps closer on upward-facing receivers so
     // feet, legs and narrow supports meet the floor in the near field.
     float floorWeight=smoothstep(0.55,0.95,n.z);
-    float3 inner=cell+n*(1.65-0.30*floorWeight);
-    float innerRadius=1.5-0.42*floorWeight;
+    float3 inner=cell+n*(1.40-0.48*floorWeight);
+    float innerRadius=1.25-0.30*floorWeight;
+    // Small items can be only one voxel tall. Subtract the receiver's
+    // own interpolated layer so shortening the first tap leaves flats lit.
+    float plane=tex3Dlod(occupancy,float4(inner*eyeCell.w,0)).r;
     [unroll] for (int i=0; i<DIRECTIONS; ++i) {
         float phi = (i+0.25)*(6.28318530718/DIRECTIONS);
         float3 across = cos(phi)*u + sin(phi)*v;
@@ -114,7 +117,7 @@ float volumeAO(float3 cell, float3 n) {
         float first = tex3Dlod(occupancy,float4(a*eyeCell.w,0)).r;
         float second = tex3Dlod(occupancy,float4(b*eyeCell.w,0)).r;
         float third = tex3Dlod(occupancy,float4(c*eyeCell.w,0)).r;
-        occ += max(first,max(0.7*second,0.42*third));
+        occ += max(saturate(first-plane),max(0.7*second,0.42*third));
     }
     return occ / DIRECTIONS;
 }
@@ -127,16 +130,18 @@ float coarseAO(float3 world, float3 normal) {
     float3 helper = abs(normal.z)<0.95 ? float3(0,0,1) : float3(1,0,0);
     float3 u = normalize(cross(helper,normal));
     float3 v = cross(normal,u);
-    float3 centre = (cell + normal*1.55)*coarseScale.x;
-    u *= 1.25*coarseScale.x;
-    v *= 1.25*coarseScale.x;
+    float3 centre = (cell + normal*1.05)*coarseScale.x;
+    float plane = tex3Dlod(coarseField,float4(centre,0)).r;
+    u *= coarseScale.x;
+    v *= coarseScale.x;
     float a = tex3Dlod(coarseField,float4(centre+u,0)).r;
     float b = tex3Dlod(coarseField,float4(centre-u,0)).r;
     float c = tex3Dlod(coarseField,float4(centre+v,0)).r;
     float d = tex3Dlod(coarseField,float4(centre-v,0)).r;
     // A coarse cell can span an entire bush. Only shade receivers
     // supported by solid geometry, not leaves suspended above the ground.
-    return (a+b+c+d)*0.25*smoothstep(0.08,0.44,support);
+    float4 taps=saturate(float4(a,b,c,d)-plane);
+    return dot(taps,float4(.25,.25,.25,.25))*smoothstep(0.08,0.44,support);
 }
 
 float4 WorldAO(float2 coord : TEXCOORD0) : COLOR0 {
@@ -221,62 +226,54 @@ float4 BilateralPS(float2 uv : TEXCOORD0) : COLOR0 {
 
 // Shared light-space depth maps. The scene depth only identifies the receiver.
 // D3D9 rasterises at integer centres. Convert to texture centres before PCF.
-sampler2D sunNear : register(s3);
-sampler2D sunMid : register(s4);
-sampler2D sunFar : register(s5);
+sampler2D sunAtlas : register(s3);
 float4 sunFade : register(c25);
-float4 sunlight : register(c10); // opacity, reciprocal resolution, split distances
-float4 nearX : register(c11);
-float4 nearY : register(c12);
-float4 nearZ : register(c13);
-float4 nearBias : register(c14);
-float4 midX : register(c15);
-float4 midY : register(c16);
-float4 midZ : register(c17);
-float4 midBias : register(c18);
-float4 farX : register(c19);
-float4 farY : register(c20);
-float4 farZ : register(c21);
-float4 farBias : register(c22);
+float4 sunlight : register(c10); // opacity, reciprocal atlas edge, first resident tile
+float4 lightX : register(c11);
+float4 lightY : register(c12);
+float4 lightZ : register(c13);
+float4 lightBias : register(c14);
+float4 resident0 : register(c15);
+float4 resident1 : register(c16);
+float4 resident2 : register(c17);
+float4 resident3 : register(c18);
 
-float sunPCF(sampler2D mapZ, float4 p, float4 x, float4 y, float4 z, float4 bias) {
-    float2 uv = float2(dot(p,x),dot(p,y))*float2(0.5,-0.5)+0.5;
-    float receiver = dot(p,z)-bias.x;
-    [branch] if (any(uv<=0) || any(uv>=1) || receiver<=0 || receiver>=1) return 0;
-    float2 texel = uv/sunlight.y;
-    float2 f = frac(texel);
-    float2 baseUV = (floor(texel)+0.5)*sunlight.y;
-    float2 stepUV = float2(sunlight.y,0);
-    float4 depths;
-    depths.x = tex2Dlod(mapZ,float4(baseUV,0,0)).r;
-    depths.y = tex2Dlod(mapZ,float4(baseUV+stepUV.xy,0,0)).r;
-    depths.z = tex2Dlod(mapZ,float4(baseUV+stepUV.yx,0,0)).r;
-    depths.w = tex2Dlod(mapZ,float4(baseUV+stepUV.xx,0,0)).r;
-    // A half-texel depth ramp prevents quantisation near the receiver
-    // from repeatedly flipping a sample between lit and shadowed.
-    float4 shadowed = saturate((receiver.xxxx-depths)*bias.z);
-    float shade=lerp(lerp(shadowed.x,shadowed.y,f.x),lerp(shadowed.z,shadowed.w,f.x),f.y);
-    // Only the fallback map during a delayed refresh reaches this border.
-    float2 edge=min(uv,1.0-uv);
-    return shade*saturate((min(edge.x,edge.y)-sunlight.y)*100.0);
+float resident(float2 page) {
+    float4 ids=float4(0,1,2,3);
+    float4 col=saturate(1-abs(page.x-ids));
+    float4 row=saturate(1-abs(page.y-ids));
+    return dot(row,float4(dot(col,resident0),dot(col,resident1),
+                          dot(col,resident2),dot(col,resident3)));
 }
 
 float sunVisibility(float3 world) {
-    float dist = length(world+eyeOffset.xyz);
-    float t = dist/max(sunFade.y,1.e-5);
-    [branch] if (t>=1) return 1;
-    float4 p = float4(world,1);
-    float blendA = 1-nearBias.w*(1-smoothstep(sunlight.z-.03,sunlight.z,t));
-    float blendB = 1-midBias.w*(1-smoothstep(sunlight.w-.06,sunlight.w,t));
-    float shade = 0;
-    [branch] if (blendA<1)
-        shade = (1-blendA)*sunPCF(sunNear,p,nearX,nearY,nearZ,nearBias);
-    [branch] if (blendA>0 && blendB<1)
-        shade += blendA*(1-blendB)*sunPCF(sunMid,p,midX,midY,midZ,midBias);
-    [branch] if (blendA*blendB>0)
-        shade += blendA*blendB*sunPCF(sunFar,p,farX,farY,farZ,farBias);
-    float fade = saturate((sunFade.y-dist)/max(sunFade.y-sunFade.x,1.e-5));
-    return 1-sunlight.x*shade*fade;
+    float4 p=float4(world,1);
+    float2 q=float2(dot(p,lightX),-dot(p,lightY))*0.5;
+    float receiver=dot(p,lightZ)-lightBias.x;
+    float2 page=floor(q)-sunlight.zw;
+    [branch] if (resident(page)<0.5 || receiver<=0 || receiver>=1) return 1;
+    // D3D9 raster centres lie on integers. WRAP keeps PCF continuous
+    // through the modulo seam. Never mix a stale neighbouring page.
+    float2 texel=frac(q*0.25)/sunlight.y;
+    float2 f=frac(texel);
+    float2 baseUV=(floor(texel)+0.5)*sunlight.y;
+    float2 stepUV=float2(sunlight.y,0);
+    float2 next=step(1.0-4.0*sunlight.y,frac(q));
+    [branch] if (any(next>0)) {
+        f.x*=resident(page+float2(next.x,0));
+        f.y*=resident(page+float2(0,next.y));
+        if (resident(page+next)<0.5) f=0;
+    }
+    float4 depths;
+    depths.x = tex2Dlod(sunAtlas,float4(baseUV,0,0)).r;
+    depths.y = tex2Dlod(sunAtlas,float4(baseUV+stepUV.xy,0,0)).r;
+    depths.z = tex2Dlod(sunAtlas,float4(baseUV+stepUV.yx,0,0)).r;
+    depths.w = tex2Dlod(sunAtlas,float4(baseUV+stepUV.xx,0,0)).r;
+    // A half-texel depth ramp prevents quantisation near the receiver
+    // from repeatedly flipping a sample between lit and shadowed.
+    float4 shadowed = saturate((receiver.xxxx-depths)*lightBias.z);
+    float shade=lerp(lerp(shadowed.x,shadowed.y,f.x),lerp(shadowed.z,shadowed.w,f.x),f.y);
+    return 1-sunlight.x*shade;
 }
 
 // Reconstruct at eye resolution, rejecting samples across depth discontinuities.

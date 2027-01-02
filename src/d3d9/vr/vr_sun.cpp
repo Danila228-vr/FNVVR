@@ -7,13 +7,60 @@
 #include <chrono>
 
 namespace dxvk {
+  namespace {
+    int readHour() {
+      // GameTimeGlobals (1.4.0.525), TESGlobal::data. Reacquire on every
+      // poll so no form pointer survives loading a save.
+      auto globals=VrGame::GameTimeGlobals;
+      if (!VrGameMemory::readable(globals,16)) return -1;
+      int key=0;
+      for (unsigned i=0;i<4;i++) {
+        auto form=vrMeshRead<uintptr_t>(globals,4*i);
+        if (!form || !VrGameMemory::readable(form,0x28) ||
+            vrMeshRead<uint8_t>(form,VrGame::FormType)!=6) return -1;
+        float value=vrMeshRead<float>(form,0x24);
+        constexpr int limits[]={10000,13,32,24};
+        if (!(value>=0 && value<limits[i])) return -1;
+        key=key*limits[i]+int(value);
+      }
+      return key;
+    }
+
+    uint64_t groupKey(uintptr_t node) {
+      return (uint64_t(node)<<32) | vrMeshRead<uint16_t>(node,VrGame::NodeChildCount);
+    }
+  }
+
+  void VrSun::scan(Atlas& atlas) {
+    auto origin=atlas.layout.window(m_anchor);
+    if (!(origin==atlas.origin)) {
+      atlas.origin=origin;
+      m_build=16;
+      m_pending=0xffff;
+    }
+    // Newly attached groups can only add depth. Leaving a cell never
+    // erases its contribution to any still-resident page.
+    std::unordered_set<uint64_t> stream;
+    vrVisitCells(false,[&](uintptr_t node,bool) {
+      auto key=groupKey(node);
+      if (!m_stream.count(key)) {
+        // If a group appeared after sorting started, revisit the current
+        // page too. Groups already committed to it are skipped in gather.
+        if (m_sorted && m_build!=16) m_build=16;
+        m_pending=0xffff;
+      }
+      stream.insert(key);
+    },true);
+    m_stream.swap(stream);
+  }
+
   void VrSun::visit(uintptr_t obj, const VrSunMap& map, unsigned level) {
     if (!obj || obj==m_hands || obj==m_sky || obj==m_weather || level>48 || m_nodes>=40000) return;
     ++m_nodes;
     if (level && (vrMeshRead<uint32_t>(obj,VrGame::ObjectFlags)&VrGame::ObjectAppCulled)) return;
     auto bound=vrMeshRead<uintptr_t>(obj,VrGame::ObjectWorldBound);
     float radius=bound ? vrMeshRead<float>(bound,12) : 0;
-    if ((level || obj!=m_root) && radius>0 && !map.overlaps(vrMeshRead<VrVector3>(bound,0),radius)) return;
+    if (level && radius>0 && !map.overlaps(vrMeshRead<VrVector3>(bound,0),radius)) return;
     if (vrMeshKind(obj,VrGame::NiNodeRtti)) {
       auto node=obj;
       auto name=vrMeshRead<const char*>(node,VrGame::ObjectName);
@@ -40,7 +87,8 @@ namespace dxvk {
   uintptr_t VrSun::resolve(const Candidate& item) const {
     // A group can unload, a slot can be reused and a material can change
     // while we wait. Never look up the object from a cached address alone.
-    if (!m_live.count(item.group)) return 0;
+    auto key=m_keys.find(item.group);
+    if (!m_live.count(item.group) || key==m_keys.end() || key->second!=groupKey(item.group)) return 0;
     auto obj=item.group;
     for (unsigned i=0;i<item.depth;++i) {
       if (!vrMeshKind(obj,VrGame::NiNodeRtti)) return 0;
@@ -64,11 +112,13 @@ namespace dxvk {
     vrVisitCells(false,[&](uintptr_t node,bool){
       if (node && m_live.insert(node).second) m_groups.push_back(node);
     },true); // Never bake movable clutter into a long-lived static map.
-    if (m_groups.empty() && m_root && m_live.insert(m_root).second)
-      m_groups.push_back(m_root);
+    auto& page=m_atlas[m_target].pages[m_tile.slot()];
     if (!m_sorted) {
       for (auto group:m_groups) {
         if (!m_visited.insert(group).second) continue;
+        auto key=groupKey(group);
+        if (page.ready && page.key==m_tile && page.baked.count(key)) continue;
+        m_keys[group]=key;
         m_group=group;
         visit(group,map,0);
         if (expired()) return false;
@@ -100,7 +150,6 @@ namespace dxvk {
       if (m_seen.count(item.object)) continue;
       item.object=resolve(item);
       if (!item.object) continue;
-      m_seen.insert(item.object);
       auto data=vrMeshRead<uintptr_t>(item.object,VrGame::GeometryModelData);
       if (!data) continue;
       auto type=vrMeshType(data);
@@ -109,7 +158,14 @@ namespace dxvk {
       auto points=vrMeshRead<uintptr_t>(data,VrGame::GeometryDataVertices);
       auto triangles=vrMeshRead<uint16_t>(data,VrGame::GeometryTriangleCount);
       auto indices=vrMeshIndices(data,type,triangles);
-      if (!triangles || count<3 || triangles>budget) continue;
+      if (!triangles || count<3) continue;
+      // Split large towns across submissions without permanently losing
+      // the smaller meshes at the end of the page's candidate list.
+      if (triangles>budget) {
+        --m_cursor;
+        break;
+      }
+      m_seen.insert(item.object);
       auto t=vrMeshRead<std::array<float,13>>(item.object,VrGame::ObjectWorldRotation);
       auto it=m_cache.find(item.object);
       if (it!=m_cache.end()) {
@@ -152,7 +208,8 @@ namespace dxvk {
     return true;
   }
 
-  bool VrSun::render(IDirect3DDevice9* d, Cascade& c, UINT size) {
+  bool VrSun::render(IDirect3DDevice9* d, Atlas& c, bool clear) {
+    unsigned size=4*m_edge;
     constexpr auto format=D3DFORMAT(MAKEFOURCC('I','N','T','Z'));
     if (!m_dummy && FAILED(d->CreateRenderTarget(size,size,D3DFMT_X8R8G8B8,D3DMULTISAMPLE_NONE,
         0,FALSE,&m_dummy,nullptr))) return false;
@@ -161,13 +218,15 @@ namespace dxvk {
     D3DMATRIX identity={}, projection={};
     for (int i=0;i<4;i++) {
       identity.m[i][i]=1;
-      for (int j=0;j<3;j++) projection.m[i][j]=c.map.row[j][i];
+      for (int j=0;j<3;j++) projection.m[i][j]=m_buildMap.row[j][i];
     }
     projection.m[3][3]=1;
-    D3DVIEWPORT9 vp={0,0,size,size,0,1};
+    auto slot=m_tile.slot();
+    D3DVIEWPORT9 vp={slot%4*m_edge,slot/4*m_edge,m_edge,m_edge,0,1};
+    D3DRECT rect={LONG(vp.X),LONG(vp.Y),LONG(vp.X+m_edge),LONG(vp.Y+m_edge)};
     for (DWORD i=3;i<6;i++) d->SetTexture(i,nullptr);
     if (FAILED(d->SetRenderTarget(0,m_dummy.ptr())) || FAILED(d->SetDepthStencilSurface(c.depth.ptr()))
-     || FAILED(d->SetViewport(&vp)) || FAILED(d->Clear(0,nullptr,D3DCLEAR_ZBUFFER,0,1.f,0))
+     || FAILED(d->SetViewport(&vp)) || (clear && FAILED(d->Clear(1,&rect,D3DCLEAR_ZBUFFER,0,1.f,0)))
      || FAILED(d->SetVertexShader(nullptr)) || FAILED(d->SetPixelShader(nullptr))
      || FAILED(d->SetFVF(D3DFVF_XYZ)) || FAILED(d->SetTransform(D3DTS_WORLD,&identity))
      || FAILED(d->SetTransform(D3DTS_VIEW,&identity)) || FAILED(d->SetTransform(D3DTS_PROJECTION,&projection))) return false;
@@ -195,7 +254,7 @@ namespace dxvk {
     return true;
   }
 
-  void VrSun::update(IDirect3DDevice9* d, unsigned frame, VrVector3 centre, float range, UINT size, double aoMs) {
+  void VrSun::update(IDirect3DDevice9* d, unsigned frame, float range, UINT size, double aoMs) {
     if (m_failed || frame==m_frame) return;
     m_frame=frame;
     m_strength=0;
@@ -210,146 +269,176 @@ namespace dxvk {
     auto root=vrMeshRead<uintptr_t>(VrGame::ShadowSceneNodes,0);
     auto player=vrMeshRead<uintptr_t>(VrGame::Player,0);
     auto cell=player ? vrMeshRead<uintptr_t>(player,0x40) : 0; // TESObjectREFR::parentCell
-    // TESObjectCELL::cellFlags bit 0 is interior. World space changes invalidate all cascades.
+    // TESObjectCELL::cellFlags bit 0 is interior. Preserve the outdoor cache inside.
     auto world=cell && !(vrMeshRead<uint8_t>(cell,0x24)&1) ? vrMeshRead<uintptr_t>(cell,0xC0) : 0;
-    if (world!=m_world || root!=m_root) m_direction={};
-    auto sun=m_direction.sample(VrSunMap::unit(VrSkyAnchor::sunVector()));
-    if (!world || !root || sun.z<=.025f || !(range>0) || !std::isfinite(range)) {
-      m_world=0;
+    if (!world || !root || !size || !std::isfinite(range)) {
+      m_cell=0;
       return;
     }
-    if (root!=m_root || world!=m_world) {
-      for (auto& c:m_maps) { c.stamp=c.retry=0; c.weight=0; }
-      m_next=0;
-      m_build=3;
-      m_budget={};
+    bool reset=root!=m_root || world!=m_world;
+    if (reset) {
+      m_world=world;
+      m_root=root;
+      m_cell=0;
+      m_clock={};
+      m_build=16;
+      m_pending=0;
+      m_front=m_target=0;
+      for (auto& atlas:m_atlas) atlas.populated=false;
       m_cache.clear();
+      m_stream.clear();
       m_cachedVertices=0;
+      m_budget={};
     }
-    m_world=world;
-    m_root=root;
-    m_hands=vrMeshRead<uintptr_t>(player,VrGame::PlayerFirstPersonRoot);
-    m_sky=vrMeshRead<uintptr_t>(VrGame::SkyRoot,0);
-    m_weather=vrMeshRead<uintptr_t>(VrGame::WeatherRoot,0);
-    // Overlap leaves space for camera motion and a smooth transition.
-    float radii[3];
-    for (unsigned i=0;i<3;i++) radii[i]=range*VrSunMap::radii[i];
-    // Build the far map first so it can fill both nearer splits during
-    // startup, teleportation or a time jump. Budget one map per pair.
-    unsigned urgent=3;
-    for (unsigned i=0;i<3;i++)
-      if (!m_maps[i].stamp || !m_maps[i].map.covers(centre,sun,radii[i],i)) urgent=i;
-    if (m_build<3 && (!m_buildMap.covers(centre,sun,radii[m_build],m_build) ||
-        (urgent<3 && urgent>m_build))) m_build=3;
-    bool permitted=m_budget.allow(frame,aoMs,urgent==2);
-    for (unsigned j=0;permitted && j<3;j++) {
-      unsigned i=m_build<3 ? m_build : urgent<3 ? urgent : (m_next+j)%3;
-      auto& c=m_maps[i];
-      if (m_build==3 && urgent==3 && (frame<c.retry || (frame-c.stamp<540 && !c.map.stale(centre,sun,radii[i],i)))) continue;
-      auto start=std::chrono::steady_clock::now();
-      auto charge=[&] {
-        double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-        m_budget.spent(frame,ms);
-        m_peakMs=std::max(m_peakMs,ms);
-        m_rebuildMs+=ms;
-        ++m_slices;
+    bool streamed=cell!=m_cell;
+    if (streamed) {
+      m_cell=cell;
+      // Anchor the prefetch window to the exterior CELL, never the HMD.
+      auto centre=vrMeshRead<VrVector3>(player,0x30); // TESObjectREFR::pos
+      if (!std::isfinite(centre.x) || !std::isfinite(centre.y) || !std::isfinite(centre.z)) centre={};
+      auto coords=vrMeshRead<uintptr_t>(cell,0x48);
+      auto axis=[&](unsigned off,float fallback) {
+        float index=coords ? float(vrMeshRead<int32_t>(coords,off)) : std::floor(fallback/4096.f);
+        return (index+.5f)*4096.f;
       };
-      if (m_build==3) {
-        m_build=i;
-        m_buildMap.setup(centre,c.stamp ? vrSunBasis(c.map.light,sun) : sun,radii[i],size);
+      m_anchor={axis(0,centre.x),axis(4,centre.y),std::round(centre.z/4096.f)*4096.f};
+    }
+    if (reset || streamed || frame%32==0) {
+      m_hour=readHour();
+      if (reset && m_hour<0) Logger::warn("VR: GameHour unavailable, holding sunlight pending clock");
+    }
+    bool tick=m_clock.sample(m_hour,VrSunMap::unit(VrSkyAnchor::sunVector()));
+    if (m_clock.light.z<=.025f) {
+      if (tick) {
+        m_atlas[m_front].populated=false;
+        m_build=16;
+        m_pending=0;
+      }
+      return;
+    }
+    // Distance sizes the fixed coverage, never the receiver opacity.
+    float span=std::clamp(4096.f+.75f*range,4096.f,12288.f);
+    unsigned edge=std::clamp(size/2,256u,768u);
+    if (edge!=m_edge) {
+      m_edge=edge;
+      m_dummy=nullptr;
+      for (auto& a:m_atlas) {
+        a.depth=nullptr;
+        a.texture=nullptr;
+        a.populated=false;
+      }
+      tick=true;
+    }
+    if (span!=m_span) tick=true;
+    if (tick) {
+      m_span=span;
+      m_target=m_atlas[m_front].populated ? 1-m_front : m_front;
+      auto& back=m_atlas[m_target];
+      back.layout.setup(m_clock.light,span,edge);
+      back.strength=std::clamp((m_clock.light.z-.025f)/.14f,0.f,1.f);
+      back.populated=false;
+      for (auto& page:back.pages) page={};
+      m_build=16;
+      m_pending=0xffff;
+      Logger::info(str::format("VR: sun bake hour ",m_clock.hour%24," page size ",edge," span ",span));
+    }
+    auto& atlas=m_atlas[m_target];
+    if (streamed || tick || !(frame%64) || (m_pending && m_stream.empty())) scan(atlas);
+    if (m_pending && !m_stream.empty() && m_budget.allow(frame,aoMs,!m_atlas[m_front].populated)) {
+      auto start=std::chrono::steady_clock::now();
+      if (m_build==16) {
+        // Fill the central four pages first, then prewarm the neighbours.
+        for (auto i:{5u,6u,9u,10u,1u,2u,4u,7u,8u,11u,13u,14u,0u,3u,12u,15u}) {
+          if (!(m_pending&(1u<<i))) continue;
+          m_build=i;
+          m_tile=atlas.origin.offset(i);
+          break;
+        }
+        m_buildMap=atlas.layout.page(m_tile);
         m_vertices.clear();
         m_seen.clear();
         m_visited.clear();
+        m_keys.clear();
         m_paths.clear();
         m_candidates.clear();
         m_cursor=m_nodes=0;
         m_sorted=false;
-        m_remaining=240000;
+        m_remaining=65535;
       }
-      if (!gather(m_buildMap)) {
-        charge();
-        break;
-      }
-      m_build=3;
-      // Do not clear a usable map on a transient streaming miss.
-      if (m_vertices.empty() && c.stamp && c.map.covers(centre,sun,radii[i],i)
-          && frame-c.stamp<600) {
-        charge();
-        c.retry=frame+30;
-        m_next=(i+1)%3;
-        break;
-      }
-      c.map=m_buildMap;
-      bool ok=render(d,c,size);
-      d->SetDepthStencilSurface(nullptr);
-      d->SetRenderState(D3DRS_ZENABLE,FALSE);
-      d->SetRenderState(D3DRS_ZWRITEENABLE,FALSE);
-      d->SetRenderState(D3DRS_SLOPESCALEDEPTHBIAS,0);
-      d->SetRenderState(D3DRS_COLORWRITEENABLE,7);
-      if (!ok) {
-        Logger::warn("VR: sun depth pass failed, continuing with AO only");
-        m_failed=true;
-        return;
-      }
-      if (!c.stamp || (m_vertices.empty() && frame-c.stamp>=180)) Logger::info(str::format("VR: sun cascade ",i," size ",size,
-        " radius ",radii[i]," nodes ",m_nodes," candidates ",m_candidates.size()," triangles ",m_vertices.size()/3));
-      ++m_rebuilds;
-      charge();
-      c.stamp=frame;
-      c.retry=0;
-      m_next=(i+1)%3;
-      break;
-    }
-    unsigned source=3;
-    for (int i=2;i>=0;--i) {
-      auto& c=m_maps[i];
-      if (c.stamp && (c.map.covers(centre,sun,radii[i],i) ||
-          (i==2 && c.map.partialFar(centre,sun,radii[i])))) {
-        source=i;
-        // On late refreshes ease back from the coarser map over several
-        // stereo pairs. A normal in-coverage refresh stays fully weighted.
-        c.weight=i==2 ? 1.f : std::min(c.weight+.125f,c.map.weight(centre,sun));
-        if (i<2) {
-          float split=c.map.split(centre,i);
-          // Ease outward on replacement. Contract immediately for coverage.
-          m_split[i]=c.weight<=.125f ? split : std::min(split,m_split[i]+.025f*VrSunMap::radii[i]);
+      m_hands=vrMeshRead<uintptr_t>(player,VrGame::PlayerFirstPersonRoot);
+      m_sky=vrMeshRead<uintptr_t>(VrGame::SkyRoot,0);
+      m_weather=vrMeshRead<uintptr_t>(VrGame::WeatherRoot,0);
+      if (gather(m_buildMap)) {
+        auto& page=atlas.pages[m_tile.slot()];
+        bool clear=!page.ready || !(page.key==m_tile);
+        if (clear || !m_vertices.empty()) {
+          bool ok=render(d,atlas,clear);
+          d->SetDepthStencilSurface(nullptr);
+          d->SetRenderState(D3DRS_ZENABLE,FALSE);
+          d->SetRenderState(D3DRS_ZWRITEENABLE,FALSE);
+          d->SetRenderState(D3DRS_SLOPESCALEDEPTHBIAS,0);
+          d->SetRenderState(D3DRS_COLORWRITEENABLE,7);
+          if (!ok) {
+            Logger::warn("VR: sun atlas pass failed, continuing with AO only");
+            m_failed=true;
+            return;
+          }
+          ++m_rebuilds;
         }
-      } else {
-        c.weight=0;
-        if (i<2) m_split[i]=VrSunMap::splits[i];
+        if (clear) page.baked.clear();
+        page.key=m_tile;
+        page.ready=true;
+        atlas.populated|=!m_vertices.empty();
+        if (m_cursor<m_candidates.size()) {
+          m_vertices.clear();
+          m_remaining=65535;
+        } else {
+          for (auto& entry:m_keys)
+            if (m_live.count(entry.first) && groupKey(entry.first)==entry.second)
+              page.baked.insert(entry.second);
+          m_pending&=~(1u<<m_build);
+          m_build=16;
+          if (!m_pending && atlas.populated) m_front=m_target;
+        }
       }
-      if (source==3) return;
-      m_source[i]=source;
+      double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+      m_budget.spent(frame,ms);
+      m_peakMs=std::max(m_peakMs,ms);
+      m_rebuildMs+=ms;
+      ++m_slices;
     }
-    ++m_rendered;
-    m_strength=std::clamp((sun.z-.025f)/.14f,0.f,1.f);
+    if (m_atlas[m_front].populated) {
+      ++m_rendered;
+      m_strength=m_atlas[m_front].strength;
+    }
   }
 
-  bool VrSun::bind(IDirect3DDevice9* d, VrVector3 eye, UINT size, float opacity) {
-    float params[]={m_strength*opacity,1.f/std::max(size,1u),m_split[0],m_split[1]};
-    if (FAILED(d->SetPixelShaderConstantF(10,params,1))) return false;
+  bool VrSun::bind(IDirect3DDevice9* d, VrVector3 eye, float opacity) {
     if (!m_strength) return true;
-    for (unsigned i=0;i<3;i++) {
-      auto& c=m_maps[m_source[i]];
-      float rows[4][4]={};
-      for (int j=0;j<3;j++) {
-        std::copy_n(c.map.row[j],3,rows[j]);
-        rows[j][3]=VrSunMap::project(c.map.row[j],eye);
-      }
-      auto bias=c.map.bias();
-      std::copy(bias.begin(),bias.end(),rows[3]);
-      rows[3][3]=m_maps[i].weight;
-      DWORD slot=3+i;
-      d->SetSamplerState(slot,D3DSAMP_MINFILTER,D3DTEXF_POINT);
-      d->SetSamplerState(slot,D3DSAMP_MAGFILTER,D3DTEXF_POINT);
-      d->SetSamplerState(slot,D3DSAMP_MIPFILTER,D3DTEXF_NONE);
-      d->SetSamplerState(slot,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP);
-      d->SetSamplerState(slot,D3DSAMP_ADDRESSV,D3DTADDRESS_CLAMP);
-      d->SetSamplerState(slot,D3DSAMP_SRGBTEXTURE,FALSE);
-      d->SetSamplerState(slot,D3DSAMP_MAXMIPLEVEL,0);
-      if (FAILED(d->SetTexture(slot,c.texture.ptr()))
-       || FAILED(d->SetPixelShaderConstantF(11+4*i,rows[0],4))) return false;
+    const auto& atlas=m_atlas[m_front];
+    const auto& map=atlas.layout.basis;
+    float params[]={m_strength*opacity,.25f/m_edge,float(atlas.origin.x),float(atlas.origin.y)};
+    float rows[8][4]={};
+    for (unsigned j=0;j<3;j++) {
+      std::copy_n(map.row[j],3,rows[j]);
+      rows[j][3]=VrSunMap::project(map.row[j],eye);
     }
-    return true;
+    auto bias=map.bias();
+    std::copy(bias.begin(),bias.end(),rows[3]);
+    for (int i=0;i<16;++i) {
+      auto tile=atlas.origin.offset(i);
+      auto& page=atlas.pages[tile.slot()];
+      rows[4+i/4][i%4]=page.ready && page.key==tile ? 1.f : 0.f;
+    }
+    d->SetSamplerState(3,D3DSAMP_MINFILTER,D3DTEXF_POINT);
+    d->SetSamplerState(3,D3DSAMP_MAGFILTER,D3DTEXF_POINT);
+    d->SetSamplerState(3,D3DSAMP_MIPFILTER,D3DTEXF_NONE);
+    d->SetSamplerState(3,D3DSAMP_ADDRESSU,D3DTADDRESS_WRAP);
+    d->SetSamplerState(3,D3DSAMP_ADDRESSV,D3DTADDRESS_WRAP);
+    d->SetSamplerState(3,D3DSAMP_SRGBTEXTURE,FALSE);
+    d->SetSamplerState(3,D3DSAMP_MAXMIPLEVEL,0);
+    return SUCCEEDED(d->SetTexture(3,atlas.texture.ptr()))
+        && SUCCEEDED(d->SetPixelShaderConstantF(10,params,1))
+        && SUCCEEDED(d->SetPixelShaderConstantF(11,rows[0],8));
   }
 }

@@ -47,7 +47,7 @@ namespace dxvk {
     const bool reset=grid.pitch!=batch.grid.pitch || grid.side!=batch.grid.side
                   || root!=m_root || cell!=m_cell || grid.density.empty();
     const auto previousShapes=m_cache.size();
-    const bool hadActors=stats.actors;
+    const bool hadOverlay=stats.actors || stats.proxies;
     if (reset) {
       m_cache.clear();
       m_knownGroups.clear();
@@ -58,7 +58,7 @@ namespace dxvk {
     m_hands = player ? read<uintptr_t>(player,VrGame::PlayerFirstPersonRoot) : 0;
     m_nodes = m_triangles = 0;
     stats={};
-    // Never bake moving actors or physics objects into the slow cascade.
+    // Both volumes inspect live clutter. Only fixed groups can skip a scan.
     // Static cell groups can reuse their sparse stamps between inspections.
     // Always read actors and moving objects fresh. Never follow cached pointers.
     // Slow volume already runs at a lower frequency. Inspect it every
@@ -70,7 +70,7 @@ namespace dxvk {
     m_incomplete=false;
     m_reusedGroups.clear();
     m_liveGroups.clear();
-    stats.groups=vrVisitCells(farEnd<=0,[&](uintptr_t node,bool fixed){
+    stats.groups=vrVisitCells(true,[&](uintptr_t node,bool fixed){
       // Spread the periodic refresh across groups, including empty rooms.
       // New groups and streamed changes to child arrays bypass this schedule.
       auto count=fixed ? vrMeshRead<uint16_t>(node,VrGame::NodeChildCount) : 0u;
@@ -84,7 +84,7 @@ namespace dxvk {
       }
       m_staticGroup=fixed ? node : 0;
       visit(node,0);
-    },farEnd>0);
+    });
     m_staticGroup=0;
     m_liveGroups.swap(m_knownGroups);
     if (!m_reusedGroups.empty()) for (auto& pair:m_cache) {
@@ -96,7 +96,7 @@ namespace dxvk {
         ++stats.decoded;
       }
     }
-    if (!stats.shapes && farEnd<=0 && stats.groups==0) {
+    if (!stats.shapes && stats.groups==0) {
       m_nodes=0;
       visit(root,0);
     }
@@ -110,7 +110,7 @@ namespace dxvk {
     pending=true;
     // Every new/replaced mesh increments m_triangles. With zero new
     // triangles, a smaller stamp list means geometry was removed.
-    m_reuse=batch.canReuse(reset,hadActors,m_triangles,previousShapes);
+    m_reuse=batch.canReuse(reset,hadOverlay,m_triangles,previousShapes);
     if (reset || batch.moved || m_triangles || previousShapes!=batch.shapes.size())
       ++batch.version;
     if (!m_reuse) m_worker.submit(grid);
@@ -121,7 +121,9 @@ namespace dxvk {
     ++m_nodes;
     if (depth && (read<uint32_t>(obj,VrGame::ObjectFlags)&VrGame::ObjectAppCulled)) return;
     auto bound=read<uintptr_t>(obj,VrGame::ObjectWorldBound);
-    if ((depth || m_staticGroup) && bound) {
+    // Group bounds may be stale before the visibility traversal. Only
+    // individual objects and their descendants can prune this group.
+    if (depth && bound) {
       float radius=read<float>(bound,12);
       if (radius>0 && !m_worker.job.grid.overlaps(read<VrVector3>(bound,0),radius)) return;
     }
@@ -153,24 +155,40 @@ namespace dxvk {
     if (!vrMeshKind(obj,VrGame::NiGeometryRtti)) return;
     auto geom=obj;
     if (!geom || read<uintptr_t>(geom,VrGame::GeometrySkinInstance)) return;
-    // Alpha-blended panes and cutouts cannot be treated as solid faces.
-    if (!vrMeshCasts(geom)) return;
+    float radius=bound ? read<float>(bound,12) : 0;
+    if (!vrMeshCasts(geom)) {
+      if (!(radius>0 && radius<=24)) return;
+      auto shader=read<uintptr_t>(geom,VrGame::GeometryShaderProperty);
+      if (shader && !vrOpaqueCaster(read<uint32_t>(shader,VrGame::BsShaderType),0)) return;
+      auto name=read<const char*>(geom,VrGame::ObjectName);
+      if (vrLeafGeometry(name)) return;
+      auto parent=read<uintptr_t>(geom,VrGame::ObjectParent);
+      if (!vrGlassProp(name) && !(parent && vrGlassProp(read<const char*>(parent,VrGame::ObjectName)))) return;
+    }
     auto data=read<uintptr_t>(geom,VrGame::GeometryModelData);
-    if (data) collect(geom,data);
+    if (data && collect(geom,data)) return;
+    // Small clutter may lack a CPU-readable mesh or wait for the next
+    // triangle budget. Use a disposable stamp, never fill large bounds
+    // such as entire rooms, shelves, bridges or open doors.
+    if (radius>0 && radius<=32 && m_worker.job.bones.size()<4096) {
+      m_worker.job.bones.push_back({read<VrVector3>(bound,0),{},radius*.70f,0});
+      ++stats.proxies;
+      if (m_staticGroup) m_liveGroups.erase(m_staticGroup);
+    }
   }
 
-  void VrAoScene::collect(uintptr_t obj, uintptr_t data) {
+  bool VrAoScene::collect(uintptr_t obj, uintptr_t data) {
     ++stats.shapes;
     auto type=vrMeshType(data);
-    if (!type) { ++stats.unsupported; return; }
+    if (!type) { ++stats.unsupported; return false; }
     auto count=read<uint16_t>(data,VrGame::GeometryDataVertexCount);
     auto points=read<uintptr_t>(data,VrGame::GeometryDataVertices);
     auto triangles=read<uint16_t>(data,VrGame::GeometryTriangleCount);
     auto indices=vrMeshIndices(data,type,triangles);
-    if (!triangles || count<3) { ++stats.missing; return; }
+    if (!triangles || count<3) { ++stats.missing; return false; }
     auto t=read<std::array<float,13>>(obj,VrGame::ObjectWorldRotation);
     auto& entry=m_cache[obj];
-    if (entry.seen) return;
+    if (entry.seen) return true;
     entry.group=m_staticGroup;
     bool same = entry.data==data && entry.points==points && entry.indices==indices
              && entry.vertices==count && entry.count==triangles && entry.transform==t;
@@ -179,11 +197,11 @@ namespace dxvk {
       if (entry.refresh || (m_worker.job.moved && entry.clipped)) m_incomplete=true;
       m_worker.job.shapes.push_back(&entry);
       entry.seen=true;
-      return;
+      return true;
     }
 
     // Budget new or moved geometry only. Never reuse stale positions.
-    if (m_triangles>=m_budget) { m_incomplete=true; return; }
+    if (m_triangles>=m_budget) { m_incomplete=true; return false; }
     m_triangles+=triangles;
     bool clipped=false;
     auto& pointsCopy=entry.triangles;
@@ -195,7 +213,7 @@ namespace dxvk {
         pointsCopy.push_back(m_positions[a]);
         pointsCopy.push_back(m_positions[b]);
         pointsCopy.push_back(m_positions[c]);
-      })) { ++stats.missing; return; }
+      })) { ++stats.missing; return false; }
     ++stats.decoded;
     entry.vertices=count;
     entry.clipped=clipped;
@@ -206,5 +224,6 @@ namespace dxvk {
     entry.count=triangles;
     entry.seen=true;
     m_worker.job.shapes.push_back(&entry);
+    return true;
   }
 }

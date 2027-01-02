@@ -4313,6 +4313,7 @@ namespace dxvk {
     constexpr uintptr_t MenuBackgroundLockCall       = 0x00871E6C;
     constexpr uintptr_t MenuBackgroundUnlockCall     = 0x0087232C;
     constexpr uintptr_t ResetMultiBoundsCallSite     = 0x0086EBCC;
+    constexpr uintptr_t GameTimeGlobals              = 0x011DE7B8;
     constexpr uintptr_t TesSingleton                 = 0x011DEA10;
     // TES, GridCellArray and TESObjectCELL::CellRenderData, game 1.4.0.525.
     constexpr uintptr_t TesCellGrid=0x08, TesObjectRoot=0x0C, TesInteriorCell=0x34;

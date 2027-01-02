@@ -8,41 +8,32 @@ namespace dxvk {
   struct VrSunBudget {
     // Limit sustained CPU time as well as work in an individual slice.
     unsigned next=0;
-    bool allow(unsigned frame, double aoMs, bool missingFar) const {
-      return missingFar || (frame>=next && (aoMs<1.5 || frame-next>=4));
+    bool allow(unsigned frame, double aoMs, bool coldStart) const {
+      return coldStart || (frame>=next && (aoMs<1.5 || frame-next>=4));
     }
     void spent(unsigned frame,double ms) {
       next=frame+unsigned(std::clamp(std::ceil(ms/.55),2.,12.));
     }
   };
 
-  struct VrSunDirection {
+  // A missing glare sample must never blank an existing bake. A missing
+  // clock freezes the first valid direction instead of using wall time.
+  struct VrSunClock {
+    int hour=-1;
     VrVector3 light={};
-    unsigned missing=0;
-    VrVector3 sample(VrVector3 unit) {
-      // The glare node can disappear for a few frames. Only bridge
-      // missing samples, never a valid below-horizon direction.
-      if (unit.x==0 && unit.y==0 && unit.z==0 && missing<8) {
-        ++missing;
-        return light;
-      }
-      if (unit.x!=0 || unit.y!=0 || unit.z!=0) missing=0;
+    bool sample(int now,VrVector3 unit) {
+      if (VrSunClock::valid(light) && (now<0 || now==hour)) return false;
+      if (!valid(unit)) return false;
+      if (hour<0 && valid(light)) { hour=now; return false; }
+      hour=now;
       light=unit;
-      return light;
+      return true;
     }
+    static bool valid(VrVector3 v) { return v.x*v.x+v.y*v.y+v.z*v.z>.99f; }
   };
-
-  // Retain a light basis through small changes of the glare node.
-  // Recentring alone must not rotate the shadow texel grid.
-  inline VrVector3 vrSunBasis(VrVector3 previous,VrVector3 sun) {
-    float cosine=previous.x*sun.x+previous.y*sun.y+previous.z*sun.z;
-    return cosine>=.999985f ? previous : sun;
-  }
 
   // Orthographic light camera. Rows map absolute game positions to D3D clip space.
   struct VrSunMap {
-    static constexpr float radii[3]={.16f,.46f,1.18f};
-    static constexpr float splits[3]={.12f,.36f,1.f};
     float row[3][4] = {};
     VrVector3 centre, light;
     float radius = 0, reach = 0, texel = 0;
@@ -99,34 +90,36 @@ namespace dxvk {
           && std::abs(project(row[1],p))<=1+r/radius
           && std::abs(project(row[2],p)-.5f)<=.5f+r/(2*reach);
     }
-    // A translated eye only consumes margin along the light camera's
-    // axes. Motion along the light ray has a much larger depth budget.
-    float drift(VrVector3 head) const {
-      VrVector3 d={head.x-centre.x,head.y-centre.y,head.z-centre.z};
-      auto shift=[&](unsigned i) {
-        return std::abs(row[i][0]*d.x+row[i][1]*d.y+row[i][2]*d.z);
-      };
-      return std::max({shift(0),shift(1),2.f*shift(2)});
+  };
+
+  // Four pages in each direction, wrapped at fixed light-space coordinates.
+  // The resident window follows exterior CELL streaming. A retained page
+  // always has the same viewport, projection and depth quantisation.
+  struct VrSunTile {
+    int x=0,y=0;
+    bool operator==(VrSunTile b) const { return x==b.x && y==b.y; }
+    unsigned slot() const { return (unsigned(x)&3)+4*(unsigned(y)&3); }
+    VrSunTile offset(int i) const { return {x+i%4,y+i/4}; }
+  };
+
+  struct VrSunLayout {
+    VrSunMap basis;
+    void setup(VrVector3 light,float span,unsigned size) {
+      basis.setup({},light,span*.5f,size);
+      basis.reach=524288.f;
+      basis.row[2][0]=-basis.light.x/(2*basis.reach);
+      basis.row[2][1]=-basis.light.y/(2*basis.reach);
+      basis.row[2][2]=-basis.light.z/(2*basis.reach);
     }
-    // Inner maps have a parent. As the player walks, shrink only the
-    // outer blend ring, retaining high resolution around both eyes.
-    // 4% covers the texel snap, PCF footprint and edge fade even at 128.
-    float split(VrVector3 head,unsigned i) const {
-      return std::clamp((.96f-drift(head))*radii[i],0.f,splits[i]);
+    VrSunTile window(VrVector3 cell) const {
+      return {int(std::round(.5f*basis.project(basis.row[0],cell)))-2,
+              int(std::round(-.5f*basis.project(basis.row[1],cell)))-2};
     }
-    float weight(VrVector3 head,VrVector3 sun) const {
-      float a=std::clamp((.52f-drift(head))/.12f,0.f,1.f);
-      float b=std::clamp((dot3(light,sun)-.9995f)/.0003f,0.f,1.f);
-      return std::min(a,b);
-    }
-    bool covers(VrVector3 head,VrVector3 sun,float extent,unsigned i=2) const {
-      return radius==extent && drift(head)<=(i==2 ? .12f : .52f) && dot3(light,sun)>=.9995f;
-    }
-    bool partialFar(VrVector3 head,VrVector3 sun,float extent) const {
-      return radius==extent && drift(head)<=.30f && dot3(light,sun)>=.9995f;
-    }
-    bool stale(VrVector3 head,VrVector3 sun,float extent,unsigned i=2) const {
-      return radius!=extent || drift(head)>(i==2 ? .08f : .16f) || dot3(light,sun)<.999985f;
+    VrSunMap page(VrSunTile t) const {
+      auto map=basis;
+      map.row[0][3]=-2.f*t.x-1;
+      map.row[1][3]= 2.f*t.y+1;
+      return map;
     }
   };
 }

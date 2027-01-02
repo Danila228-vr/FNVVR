@@ -418,3 +418,35 @@ TEST_CASE(world_ao_sway_at_grid_boundary_keeps_both_buffers_aligned) {
     if (end>0) CHECK(shown.local({3.7f*pitch-end-4*pitch,0,0}).x>3.5f);
   }
 }
+
+TEST_CASE(ao_moving_subvoxel_clutter_does_not_leave_trails) {
+  for (float end:{0.f,1200.f,3600.f}) {
+    VrAoGrid g;
+    g.begin({},1024,end);
+    g.sphere({},1.5f);
+    CHECK(sample(g,{})>0);
+    g.clearActors();
+    CHECK(sample(g,{})==0);
+    g.sphere({3*g.pitch,0,0},1.5f);
+    CHECK(sample(g,{})==0);
+    CHECK(sample(g,{3*g.pitch,0,0})>0);
+  }
+}
+
+TEST_CASE(ao_prop_mesh_and_floor_survive_overlay_motion) {
+  for (float end:{0.f,1200.f}) {
+    VrAoGrid g;
+    g.begin({},1024,end);
+    VrAoGrid::Cells cells;
+    g.triangle({-100,-100,0},{100,-100,0},{0,100,0},cells);
+    g.triangle({1,1,1},{4,1,1},{2,2,12},cells);
+    g.triangle({50,-40,0},{50,40,0},{50,0,70},cells);
+    g.stamp(cells);
+    CHECK(sample(g,{2,1,4})==255);
+    CHECK(sample(g,{50,1,35})==255);
+    auto original=g.density;
+    g.sphere({20,20,20},10);
+    g.clearActors();
+    CHECK(original==g.density);
+  }
+}

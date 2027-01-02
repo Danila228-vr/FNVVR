@@ -25,7 +25,7 @@ namespace dxvk {
       std::swap(grid,m_worker.job.grid);
       return true;
     }
-    struct Stats { bool actors=false; unsigned groups=0, shapes=0, unsupported=0, missing=0, decoded=0; } stats;
+    struct Stats { bool actors=false; unsigned proxies=0, groups=0, shapes=0, unsupported=0, missing=0, decoded=0; } stats;
 
   private:
     struct Mesh : VrAoShape {
@@ -36,7 +36,7 @@ namespace dxvk {
       bool seen = false;
     };
     void visit(uintptr_t object, unsigned depth);
-    void collect(uintptr_t object, uintptr_t data);
+    bool collect(uintptr_t object, uintptr_t data);
     std::unordered_map<uintptr_t, Mesh> m_cache;
     uintptr_t m_root = 0, m_hands = 0;
     struct Group { uintptr_t children; unsigned count; };

@@ -32,49 +32,52 @@ TEST_CASE(sun_each_eye_reconstructs_same_light_coordinates) {
   }
 }
 
-TEST_CASE(sun_stable_cache_and_texel_snap) {
-  for (unsigned size:{512u,1024u,2048u}) {
-    VrSunMap a,b;
-    a.setup({},{0,0,1},512,size);
-    b.setup({a.texel*.3f,0,0},{0,0,1},512,size);
-    CHECK_NEAR(a.row[0][3],b.row[0][3],1e-6f);
-    CHECK(!a.stale({10,0,0},{0,0,1},512));
-    CHECK(a.stale({45,0,0},{0,0,1},512));
-    CHECK(a.stale({},{1,0,0},512));
-    CHECK(a.stale({},{0,0,1},1024));
-    CHECK_NEAR(a.project(a.row[2],{}),.5f,1e-6f);
-  }
-  CHECK_NEAR(VrSunMap::unit({}).z,0.f,1e-6f);
-}
-
-TEST_CASE(sun_cascades_cover_blends_with_camera_drift) {
-  for (float range:{400.f,2000.f,8000.f}) {
-    for (int i=0;i<3;i++) {
-      VrSunMap m;
-      m.setup({},{0,0,1},range*VrSunMap::radii[i],128);
-      CHECK(m.overlaps({range*VrSunMap::splits[i]+m.radius*.12f+m.texel,0,0},0));
+TEST_CASE(sun_world_tile_matches_shader_across_negative_coordinates) {
+  VrSunLayout layout;
+  for (auto size:{256u,512u,768u}) {
+    layout.setup({-.4f,.1f,.8f},5266,size);
+    const auto& m=layout.basis;
+    for (int i=-24;i<=24;++i) {
+      VrVector3 p={4096.f*i+33.f,10500.f-i*4400.f,800.f};
+      float qx=.5f*m.project(m.row[0],p), qy=-.5f*m.project(m.row[1],p);
+      VrSunTile tile={int(std::floor(qx)),int(std::floor(qy))};
+      auto page=layout.page(tile);
+      CHECK(page.overlaps(p,0));
+      auto slot=tile.slot();
+      float u=(slot%4+.5f+.5f*page.project(page.row[0],p))*.25f;
+      float v=(slot/4+.5f-.5f*page.project(page.row[1],p))*.25f;
+      CHECK_NEAR(u,qx*.25f-std::floor(qx*.25f),.00001f);
+      CHECK_NEAR(v,qy*.25f-std::floor(qy*.25f),.00001f);
+      CHECK_NEAR(page.project(page.row[2],p),m.project(m.row[2],p),1e-7f);
     }
   }
 }
 
-TEST_CASE(sun_missing_glare_is_bounded_and_night_is_immediate) {
-  VrSunDirection sun;
-  CHECK(sun.sample({0,0,1}).z==1);
-  for (int i=0;i<8;i++) CHECK(sun.sample({}).z==1);
-  CHECK(sun.sample({}).z==0);
-  CHECK(sun.sample({0,0,1}).z==1);
-  CHECK(sun.sample({0,0,-1}).z==-1);
+TEST_CASE(sun_clock_holds_across_camera_motion_and_missing_glare) {
+  VrSunClock clock;
+  CHECK(!clock.sample(12,{}));
+  CHECK(clock.sample(12,{0,0,1}));
+  for (unsigned frame=0;frame<10000;frame++) {
+    CHECK(!clock.sample(12,frame%2 ? VrVector3{1,0,0} : VrVector3{}));
+    CHECK(clock.light.z==1);
+  }
+  CHECK(!clock.sample(13,{}));
+  CHECK(!clock.sample(-1,{1,0,0}));
+  CHECK(clock.light.z==1);
+  CHECK(clock.sample(13,{0,0,-1}));
+  CHECK(clock.light.z==-1);
+  CHECK(clock.sample(37,{0,0,1}));
+  CHECK(clock.sample(12,{0,1,0}));
+  CHECK(clock.light.y==1);
 }
 
-TEST_CASE(sun_refresh_margin_keeps_usable_maps_and_rejects_teleports) {
-  VrSunMap m;
-  m.setup({},{0,0,1},160,1024);
-  CHECK(m.stale({16,0,0},{0,0,1},160));
-  CHECK(m.covers({16,0,0},{0,0,1},160));
-  CHECK(!m.covers({640,0,0},{0,0,1},160));
-  CHECK(!m.covers({},{0,0,1},320));
-  CHECK(!m.covers({},{1,0,0},160));
-  CHECK(!m.stale({},VrSunMap::unit({.003f,0,1}),160));
+TEST_CASE(sun_missing_clock_does_not_trigger_continuous_bakes) {
+  VrSunClock clock;
+  CHECK(clock.sample(-1,{0,0,1}));
+  CHECK(!clock.sample(-1,{0,1,0}));
+  CHECK(!clock.sample(10,{0,1,0}));
+  CHECK(clock.light.z==1);
+  CHECK(clock.sample(11,{0,1,0}));
 }
 
 TEST_CASE(sun_budget_defers_optional_updates_but_keeps_coverage) {
@@ -98,33 +101,28 @@ TEST_CASE(shadow_collectors_reject_cutout_and_vegetation_cards) {
   }
 }
 
-TEST_CASE(sun_drift_keeps_the_same_basis_and_depth_grid) {
-  VrSunMap a,b;
-  a.setup({},{0,0,1},512,1024);
-  auto light=vrSunBasis(a.light,VrSunMap::unit({.003f,0,1}));
-  b.setup({.25f,.25f,.25f},light,512,1024);
-  for (int i=0;i<3;i++) for (int j=0;j<4;j++)
-    CHECK_NEAR(a.row[i][j],b.row[i][j],1e-7f);
-  CHECK(vrSunBasis(a.light,{1,0,0}).x==1);
-}
-
-TEST_CASE(sun_split_loses_weight_before_coverage_expires) {
-  VrSunMap m;
-  m.setup({},{0,0,1},1000,1024);
-  CHECK(m.weight({120,0,0},m.light)==1);
-  CHECK(m.weight({399,0,0},m.light)==1);
-  float last=1;
-  for (int i=400;i<=520;++i) {
-    auto w=m.weight({float(i),0,0},m.light);
-    CHECK(w<=last && last-w<.01f);
-    last=w;
+TEST_CASE(sun_cell_prefetch_retains_all_overlapping_pages) {
+  VrSunLayout layout;
+  layout.setup({0,0,1},4096,512);
+  auto origin=layout.window({-4096,8192,0});
+  auto next=layout.window({0,8192,0});
+  unsigned retained=0,mask=0;
+  for (int i=0;i<16;++i) {
+    auto t=origin.offset(i);
+    mask|=1u<<t.slot();
+    for (int j=0;j<16;++j) if (t==next.offset(j)) {
+      ++retained;
+      CHECK(t.slot()==next.offset(j).slot());
+      auto a=layout.page(t), b=layout.page(next.offset(j));
+      for (int r=0;r<3;r++) for (int c=0;c<4;c++)
+        CHECK(a.row[r][c]==b.row[r][c]);
+    }
   }
-  CHECK_NEAR(last,0.f,.00001f);
-  CHECK(m.weight({},{1,0,0})==0);
+  CHECK(mask==65535 && retained==12);
 }
 
 TEST_CASE(sun_receiver_bias_scales_with_texel_and_slope) {
-  for (auto size : {512u,1024u,2048u}) for (auto r : VrSunMap::radii) {
+  for (auto size : {512u,1024u,2048u}) for (auto r : {.16f,.46f,1.18f}) {
     VrSunMap m;
     m.setup({},{0,0,1},960*r,size);
     auto bias=m.bias();
@@ -139,18 +137,6 @@ TEST_CASE(sun_receiver_bias_scales_with_texel_and_slope) {
         CHECK(caster+bias[0]>(std::abs(dx)+std::abs(dy))*depth);
       }
   }
-}
-
-TEST_CASE(sun_late_far_rebuild_preserves_local_coverage_only) {
-  VrSunMap m;
-  m.setup({},{0,0,1},1180,512);
-  VrVector3 moved={260,0,0};
-  CHECK(!m.covers(moved,m.light,1180));
-  CHECK(m.partialFar(moved,m.light,1180));
-  CHECK(m.overlaps(moved,0));
-  CHECK(!m.partialFar({400,0,0},m.light,1180));
-  CHECK(!m.partialFar(moved,m.light,2360));
-  CHECK(!m.partialFar(moved,{1,0,0},1180));
 }
 
 TEST_CASE(shadow_replacers_ignore_leaf_cards_without_dropping_trunks) {
@@ -177,34 +163,22 @@ TEST_CASE(sun_tangent_frame_is_continuous_across_the_horizon_pole) {
   }
 }
 
-TEST_CASE(sun_inner_splits_hold_detail_and_stay_inside_delayed_maps) {
-  for (unsigned i:{0u,1u}) for (auto size:{128u,512u,2048u}) {
-    VrSunMap m;
-    float range=1000.f;
-    m.setup({32001,23000,0},{0,0,1},range*VrSunMap::radii[i],size);
-    for (int j=0;j<=51;++j) {
-      auto head=m.centre;
-      head.x+=j*.01f*m.radius;
-      CHECK(m.covers(head,m.light,m.radius,i));
-      CHECK(m.split(head,i)<=VrSunMap::splits[i]);
-      if (j<=15) {
-        CHECK(!m.stale(head,m.light,m.radius,i));
-        CHECK(m.split(head,i)==VrSunMap::splits[i]);
-      }
-      head.x+=range*m.split(head,i)+m.texel;
-      CHECK(m.overlaps(head,0));
-    }
-    auto jump=m.centre;
-    jump.y+=m.radius;
-    CHECK(!m.covers(jump,m.light,m.radius,i));
-    CHECK(m.weight(jump,m.light)==0);
-  }
+TEST_CASE(sun_paging_has_no_depth_seam_at_world_edges) {
+  VrSunLayout layout;
+  layout.setup({0,0,1},4096,512);
+  auto a=layout.page({-1,0}),b=layout.page({0,0});
+  VrVector3 edge={0,-1024,512};
+  CHECK(a.overlaps(edge,1) && b.overlaps(edge,1));
+  CHECK_NEAR(a.project(a.row[0],edge),1,1e-6f);
+  CHECK_NEAR(b.project(b.row[0],edge),-1,1e-6f);
+  CHECK_NEAR(a.project(a.row[2],edge),b.project(b.row[2],edge),1e-7f);
 }
 
-TEST_CASE(sun_motion_along_light_ray_preserves_texels) {
-  VrSunMap m;
-  m.setup({},{0,0,1},80,1024);
-  CHECK(!m.stale({0,0,100},m.light,m.radius,0));
-  CHECK(m.stale({15,0,0},m.light,m.radius,0));
-  CHECK(!m.covers({0,0,4096},m.light,m.radius,0));
+TEST_CASE(glass_clutter_does_not_enable_foliage_or_glass_panes) {
+  CHECK(vrGlassProp("NukaCola01:0"));
+  CHECK(vrGlassProp("SunsetSarsaparilla"));
+  CHECK(vrGlassProp("EmptyBeerBOTTLE:1"));
+  CHECK(!vrGlassProp("WindowGlass"));
+  CHECK(!vrGlassProp("LeafCards"));
+  CHECK(!vrGlassProp(nullptr));
 }

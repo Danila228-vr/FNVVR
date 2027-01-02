@@ -39,4 +39,23 @@ namespace dxvk {
         return true;
     }
   }
+
+  // Glass clutter may use blending or an alpha test. Require a small solid
+  // model and a matching mesh/parent name. Never admit a whole cutout sheet.
+  inline bool vrGlassProp(const char* name) {
+    if (!name) return false;
+    for (unsigned i=0;i<96 && name[i];++i) {
+      auto matches=[&](const char* token) {
+        for (auto s=name+i;*token;++s,++token) {
+          char c=*s;
+          if (c>='A' && c<='Z') c=char(c+32);
+          if (c!=*token) return false;
+        }
+        return true;
+      };
+      if (matches("bottle") || matches("nukacola") || matches("sarsaparilla") ||
+          matches("whiskey") || matches("wineglass") || matches("vodka")) return true;
+    }
+    return false;
+  }
 }

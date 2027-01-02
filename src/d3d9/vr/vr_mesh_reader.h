@@ -3,6 +3,7 @@
 #include "vr_shadow_material.h"
 #include "vr_game_memory.h"
 #include <array>
+#include <algorithm>
 #include <cstring>
 
 namespace dxvk {
@@ -86,12 +87,14 @@ namespace dxvk {
       if (!master || !readable(master,VrGame::NodeChildCount+2)) return;
       auto children=vrMeshRead<const uintptr_t*>(master,VrGame::NodeChildren);
       unsigned count=vrMeshRead<uint16_t>(master,VrGame::NodeChildCount);
-      if (!children || count<5 || !readable(uintptr_t(children),5*sizeof(uintptr_t))) return;
-      // Static objects, dynamic objects, terrain, and optionally actors.
-      for (unsigned i:{3u,4u,2u,0u}) {
+      if (!children || !count || !readable(uintptr_t(children),std::min(count,8u)*sizeof(uintptr_t))) return;
+      // Include objects nested in multi-bound nodes (interior rooms).
+      // Markers, portals, occlusion planes and collision helpers are not surfaces.
+      for (unsigned i:{4u,3u,2u,7u,0u}) {
+        if (i>=count) continue;
         if ((staticOnly && (i==4 || i==0)) || (!i && !actors) || !children[i]) continue;
         ++groups;
-        visit(children[i],i==3 || i==2);
+        visit(children[i],i==3 || i==2 || i==7);
       }
     };
     cell(current);

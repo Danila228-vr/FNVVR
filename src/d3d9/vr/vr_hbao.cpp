@@ -339,7 +339,9 @@ namespace dxvk {
     float aoScale=m_options.distance(VrGraphics::AoDistance);
     float sunScale=m_options.distance(VrGraphics::SunDistance);
     m_fade={base.start*aoScale,base.end*aoScale};
-    m_sunFade={base.start*sunScale,base.end*sunScale};
+    // Runtime LOD tweaks must not resize the static atlas during a walk.
+    // Read the launcher range on first use and on explicit distance edits.
+    if (m_sunRange<0) m_sunRange=base.end*sunScale;
     ++m_frame;
     if (!m_useAo || m_options.index[VrGraphics::Mode]==2) {
       // Do not publish a pre-switch job after returning from Screen mode.
@@ -385,7 +387,7 @@ namespace dxvk {
       ++m_updates;
     }
 
-    // Only the far worker sees the static groups. Prefer a different
+    // Both workers now include moving props. Prefer a different
     // frame from the fine snapshot, especially during cell transitions.
     if (m_farScene.poll()) {
       m_farVisible=m_farRefresh;
@@ -420,9 +422,10 @@ namespace dxvk {
       const auto& field = m_scene.grid.density;
       auto filled = m_scene.filled;
       Logger::info(str::format("VR: world AO x", m_options.strength(), " AO fade ",
-        m_fade.start, " to ", m_fade.end, " sun fade ", m_sunFade.start, " to ", m_sunFade.end, " units, occupied cells ", filled, "/", field.size(),
+        m_fade.start, " to ", m_fade.end, " sun range setting ", m_sunRange, " units, occupied cells ", filled, "/", field.size(),
         ", far pitch ",m_farReady ? m_farScene.grid.pitch : 0.f,
         ", far decoded ",m_farReady ? m_farScene.stats.decoded : 0u,
+        ", far occupied ",m_farScene.filled,", prop proxies ",m_scene.stats.proxies,"/",m_farScene.stats.proxies,
         ", groups ",m_scene.stats.groups,", opaque ",m_scene.stats.shapes,", unsupported ",m_scene.stats.unsupported,
         ", missing buffers ",m_scene.stats.missing,", decoded ",m_scene.stats.decoded,
         ", completed eye passes in previous window ", m_draws,
@@ -527,7 +530,7 @@ namespace dxvk {
       m_device->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID);
       m_device->SetRenderState(D3DRS_MULTISAMPLEMASK, 0xffffffffu);
       m_device->SetRenderState(D3DRS_COLORWRITEENABLE, 7);
-      if (m_sunSize) m_sun.update(m_device,m_frame,m_centre,m_sunFade.end,m_sunSize,m_expensive ? std::max(m_aoFrameMs,1.5) : m_aoFrameMs);
+      if (m_sunSize) m_sun.update(m_device,m_frame,m_sunRange,m_sunSize,m_expensive ? std::max(m_aoFrameMs,1.5) : m_aoFrameMs);
       if (!useAO && !m_sun.active()) return true;
       if (FAILED(m_device->SetFVF(D3DFVF_XYZRHW | D3DFVF_TEX1))) return false;
       for (DWORD i = 0; i < 2; ++i) {
@@ -577,7 +580,7 @@ namespace dxvk {
       };
       if (FAILED(m_device->SetPixelShaderConstantF(0, constants, 10))) return false;
       if (useAO) {
-        // Keep the coarse volume separate from the three sunlight samplers.
+        // Keep the coarse volume separate from the sunlight atlas.
         float cascade[] = {farEye.x,farEye.y,farEye.z,distant ? 1.f/coarse.pitch : 0.f,
           distant ? 1.f/coarse.side : 0.f, distant ? grid.blendEnd() : 1.f,sx,sy};
         if (FAILED(m_device->SetPixelShaderConstantF(23,cascade,2))) return false;
@@ -602,10 +605,10 @@ namespace dxvk {
            || !pass(m_surface[1-i].ptr(), m_ao[i].ptr(), m_filter.ptr(), m_size, m_size)) return false;
         }
       }
-      float sunZ=m_sun.active() ? m_sunFade.end+vrLength(position-m_centre) : 0.f;
-      float sunFade[]={m_sunFade.start,m_sunFade.end,sunZ,std::max(sunZ,useAO ? maxZ : 0.f)};
+      float sunZ=m_sun.active() ? 1.e9f : 0.f;
+      float sunFade[]={0,0,sunZ,std::max(sunZ,useAO ? maxZ : 0.f)};
       if (FAILED(m_device->SetPixelShaderConstantF(25,sunFade,1))) return false;
-      if (!m_sun.bind(m_device,position,m_sunSize,m_options.darkness())) return false;
+      if (!m_sun.bind(m_device,position,m_options.darkness())) return false;
       // Multiply RGB in place. Keep the game's HDR alpha untouched.
       m_device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
       m_device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);

@@ -93,7 +93,12 @@ namespace dxvk {
           float dx=x+.5f-p.x, dy=y+.5f-p.y, dz=z+.5f-p.z;
           float d = std::sqrt(dx*dx+dy*dy+dz*dz);
           auto& v = density[index(x,y,z)];
-          auto value=uint8_t(255*std::clamp(r+.5f-d, 0.f, 1.f));
+          // Even an item smaller than one voxel must contribute at a
+          // grid corner. Bound its fractional density by its diameter.
+          float coverage=r+.5f-d;
+          if (r<.5f && x==int(p.x) && y==int(p.y) && z==int(p.z))
+            coverage=std::max(coverage,std::min(.5f,2*r));
+          auto value=uint8_t(255*std::clamp(coverage, 0.f, 1.f));
           if (!v && value) {
             actorCells.push_back(index(x,y,z));
             ++occupied;

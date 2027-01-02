@@ -34,6 +34,8 @@ namespace dxvk {
     bool configure(const VrGraphics& options) {
       if (options.index[VrGraphics::Ao]!=m_options.index[VrGraphics::Ao] ||
           options.index[VrGraphics::Sun]!=m_options.index[VrGraphics::Sun]) return false;
+      if (options.index[VrGraphics::SunDistance]!=m_options.index[VrGraphics::SunDistance])
+        m_sunRange=-1;
       m_options=options;
       return true;
     }
@@ -76,7 +78,8 @@ namespace dxvk {
     bool m_ready = false;
     bool m_warned = false;
     VrVector3 m_centre;
-    VrAoRange m_fade, m_sunFade;
+    VrAoRange m_fade;
+    float m_sunRange=-1;
     unsigned m_frame = 0, m_draws = 0;
   };
 
