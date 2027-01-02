@@ -50,8 +50,9 @@ namespace dxvk {
    * it now, against capsules around the skeleton bones of the loaded
    * actors. Both are taken relative to the player's body, so that only the
    * hand's own motion sweeps and makes speed: running into an actor or
-   * turning with the weapon held still does not hit. When it touches one while its tip moves at least at the hit
-   * speed, the game's Actor::CombatHit deals the hit as if the player's
+   * turning with the weapon held still does not hit. When normal speed
+   * and contact depth qualify a swing, or a thrust enters the same limb,
+   * the game's Actor::CombatHit deals the hit as if the player's
    * swing animation had reached it: the game computes the damage,
    * criticals, sounds, reaction and crime. The limb it hits is the one the
    * blade touched, not the one the game would pick along the view, and the
@@ -193,6 +194,8 @@ namespace dxvk {
     VrBladeProfile m_profile;
     VrBladePin m_pin;
     VrStabTravel m_stab;
+    VrContactResponse m_response;
+    void resolveBlade(uint8_t* player,VrPhysicsGrab& physics,const uintptr_t* actors,uint32_t end);
     VrVector3 m_entryAxis={},m_entryPoint={};
     struct Attack {
       uintptr_t actor=0,weapon=0;
@@ -248,7 +251,7 @@ namespace dxvk {
     constexpr static float PunchGrace = 0.3f;
 
     VrMeleeSwing(const VrSwingConfig& config, bool motorFound, std::unique_ptr<VrBareHand> bareHand)
-    : m_threshold(config.hitSpeed), m_swing(config), m_motorFound(motorFound), m_bareHand(std::move(bareHand)),
+    : m_threshold(config.contactSpeed), m_swing(config), m_motorFound(motorFound), m_bareHand(std::move(bareHand)),
       m_fistSwings({ VrSwingTracker(config), VrSwingTracker(config) }) { }
 
     /**
@@ -263,8 +266,8 @@ namespace dxvk {
       float      along = 0.0f;
       VrBladeHit hit;
       VrBladeImpact impact;
-      VrVector3 normal={};
-      float penetration=0;
+      VrVector3 normal={}, point={};
+      float penetration=0, reach=0, push=0;
     };
 
     VrSwingTracker m_swing;

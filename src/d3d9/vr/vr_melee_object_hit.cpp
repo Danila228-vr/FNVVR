@@ -143,7 +143,7 @@ namespace dxvk {
   }
 
 
-  float VrMeleeObjectHit::barrier(uint8_t* player, const VrSegment& ray) {
+  float VrMeleeObjectHit::barrier(uint8_t* player, const VrSegment& ray, bool& movable) {
     uint8_t* cell  = reinterpret_cast<GetPartFn>(VrGame::RefGetParentCell)(player, nullptr);
     uint8_t* world = cell ? reinterpret_cast<GetPartFn>(VrGame::CellGetWorld)(cell, nullptr) : nullptr;
 
@@ -187,6 +187,14 @@ namespace dxvk {
         return 1.f;
 
 
+      // Loose objects are pushed by the blade bodies. Keep native impact
+      // sounds and object damage, but don't pin the blade against clutter.
+      auto motion=readField<uint8_t>(body,VrGame::BodyMotionType);
+      if ((motion>=VrGame::MotionDynamic && motion<=VrGame::MotionBoxInertia) ||
+          motion==VrGame::MotionThinBoxInertia) {
+        movable=true;
+        return 1.f;
+      }
       return std::clamp(readField<float>(pick,VrGame::PickDataHitFraction),0.f,1.f);
   }
 

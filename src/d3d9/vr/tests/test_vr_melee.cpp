@@ -471,8 +471,16 @@ TEST_CASE(melee_zone_damage_and_resistance) {
   CHECK(vrLimbResponse(5,hit).limb>vrLimbResponse(0,hit).limb);
   CHECK(vrLimbResponse(1,hit).health>vrLimbResponse(0,hit).health);
   CHECK(vrLimbResponse(14,hit).health==1.f);
-  CHECK_NEAR(vrBladeResistance({1,0,0},M,0).x,.14f*M,.001f);
-  CHECK_NEAR(vrBladeResistance({1,0,0},.01f*M,VrNpcJelly).x,0,.001f);
+  VrContactResponse response;
+  auto correction=[&](){return response.correction({1,0,0},.01f*M,.1f*M).x;};
+  float initial=correction();
+  CHECK_NEAR(initial,.0098f*M,.001f);
+  response.update(7,8,.02f);
+  CHECK(correction()<initial*.4f);
+  response.update(0,8,.02f);
+  CHECK(correction()>initial*.4f);
+  CHECK(correction()<initial*.5f);
+  CHECK_NEAR(response.correction({1,0,0},.11f*M,.1f*M).x,0,.001f);
 }
 
 TEST_CASE(melee_incoming_guard_must_intercept_before_head) {
@@ -491,4 +499,50 @@ TEST_CASE(melee_incoming_guard_must_intercept_before_head) {
   CHECK(swing().part<0 && swing().dodged);
   p.tracked=false;
   CHECK(!swing().valid);
+}
+
+TEST_CASE(melee_contact_needs_normal_speed_and_depth) {
+  VrBladeProfile hammer=VrBladeProfile::classify(1,"hammer.nif",6,true,false);
+  auto hit=[&](VrVector3 v,float depth) {
+    return vrBladeImpact(hammer,{{},{0,M,0}},v*(M/72),1,1.f/72,
+      VrSwingConfig{}.contactSpeed,false,false,{-1,0,0},depth);
+  };
+  CHECK(!hit({1,10,0},2).strikes());
+  CHECK(!hit({-8,0,0},2).strikes());
+  CHECK(!hit({6,0,0},.49f).strikes());
+  CHECK(hit({6,0,0},.5f).strikes());
+  CHECK_NEAR(hit({6,7,0},2).speed,6,.001f);
+}
+
+TEST_CASE(melee_thrust_only_counts_motion_inside_same_limb) {
+  VrSegment bone={{0,0,-M},{0,0,M}};
+  auto crossing=[&](float a,float b) {
+    return vrBladeCrossing({{a*M,0,0},{b*M,0,0}},bone,.1f*M,{1,0,0});
+  };
+  auto touch=crossing(-.18f,-.09f);
+  CHECK_NEAR(touch.push,.01f*M,.0003f*M);
+  VrStabTravel progress;
+  CHECK(!progress.advance(1,touch.push,2));
+  CHECK(!progress.advance(1,crossing(-.09f,-.078f).push,3));
+  CHECK(progress.advance(1,crossing(-.078f,-.065f).push,3));
+  CHECK_NEAR(crossing(-.065f,-.12f).push,0,.001f);
+  CHECK_NEAR(crossing(-.2f,.2f).depth,.1f*M,.001f);
+}
+
+TEST_CASE(melee_stab_and_filter_across_refresh_rates) {
+  for (int hz : {60,72,90,120}) {
+    VrContactResponse resistance;
+    VrStabTravel progress;
+    bool entered=false;
+    for (int i=0;i<hz/3;++i) {
+      resistance.update(8,6,1.f/hz);
+      if (entered) continue;
+      float a=-.12f+.6f*i/hz;
+      auto c=vrBladeCrossing({{a*M,0,0},{(a+.6f/hz)*M,0,0}},{{},{}},.1f*M,{1,0,0});
+      entered=progress.advance(1,c.push,1);
+      if (entered) CHECK(std::abs((i+1.f)/hz-.04f/.6f)<=1.01f/hz);
+    }
+    CHECK(entered);
+    CHECK_NEAR(resistance.swing,1.f,.0001f);
+  }
 }

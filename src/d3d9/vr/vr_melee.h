@@ -40,6 +40,8 @@ namespace dxvk {
     float hitsPerSecond = 3.0f;
     /// Action points of a power attack, see VrPowerAttackRules
     VrPowerAttackCost powerCost;
+    /// Normal speed for physical cuts and bashes, independent of fist gestures.
+    float contactSpeed = 5.f;
   };
 
   /**

@@ -133,8 +133,34 @@ namespace dxvk {
   constexpr float VrStabGrace=.25f;
   constexpr float VrStabCarry=.15f;
   constexpr float VrStabTug=.4f;
-  constexpr float VrNpcJelly=.02f*VrGameUnitsPerMetre;
-  constexpr float VrNpcThrough=.05f*VrGameUnitsPerMetre;
+  constexpr float VrNpcJelly=.02f;
+  constexpr float VrNpcThrough=.05f;
+  constexpr float VrHitDepth=.5f; // game units
+
+  inline float vrClosingSpeed(VrVector3 motion,VrVector3 outward,float dt) {
+    return dt>0 ? std::max(0.f,-vrDot(motion,outward)/(dt*VrGameUnitsPerMetre)) : 0.f;
+  }
+
+  // First overlap is step-size dependent. Measure the deepest point on
+  // the contact trajectory, and count only travel past the capsule surface.
+  struct VrBladeCrossing {
+    float depth=0, push=0;
+  };
+  inline VrBladeCrossing vrBladeCrossing(VrSegment path,VrSegment bone,float reach,VrVector3 axis) {
+    auto closest=vrSegmentClosest(path,bone);
+    float depth=reach-closest.distance;
+    if (!(depth>0)) return {};
+    float advance=vrDot(path.b-path.a,axis);
+    if (!(advance>0)) return {depth,0};
+    float lo=0,hi=closest.s;
+    for (unsigned i=0;i<9;++i) {
+      float mid=(lo+hi)*.5f;
+      auto p=vrBladeAt(path,mid);
+      if (vrSegmentDistance({p,p},bone)>reach) lo=mid;
+      else hi=mid;
+    }
+    return {depth,advance*(1.f-hi)};
+  }
 
   struct VrBladeImpact {
     VrStrike kind=VrStrike::Brush;
@@ -144,7 +170,7 @@ namespace dxvk {
   };
 
   inline VrBladeImpact vrBladeImpact(const VrBladeProfile& p,const VrSegment& blade,
-      VrVector3 motion,float along,float dt,float threshold,bool supported,bool power,VrVector3 normal={}) {
+      VrVector3 motion,float along,float dt,float threshold,bool supported,bool power,VrVector3 normal={},float depth=VrHitDepth) {
     VrBladeImpact hit;
     if (!(dt>0 && dt<=.085f && along>=0 && along<=1)) return hit;
     float speed=vrLength(motion)/(VrGameUnitsPerMetre*dt);
@@ -154,6 +180,10 @@ namespace dxvk {
     bool pointed=p.edge==VrEdge::Point || p.edge==VrEdge::Sword;
     bool stab=pointed && along>=.78f && forward>=VrStabCone &&
       (vrLength(normal)<.01f || vrDot(vrBladeUnit(blade.a-blade.b),normal)>=VrStabNormal);
+    if (!stab && vrLength(normal)>.01f) {
+      if (!(depth>=VrHitDepth)) return hit;
+      speed=vrClosingSpeed(motion,normal,dt);
+    }
     float minimum=stab ? VrStabSpeed : std::max(.45f,threshold);
     if (!stab && pointed && forward>.86f) return hit;
     if (speed<minimum || (forward<-.70f && pointed)) return hit;
@@ -189,9 +219,10 @@ namespace dxvk {
   struct VrStabTravel {
     unsigned id=0;
     float travel=0;
-    bool advance(unsigned target,float forward) {
-      if (!target || !(forward>0)) { id=0; travel=0; return false; }
-      if (target!=id) { travel=0; id=target; }
+    uintptr_t limb=0; // identity only, never dereferenced
+    bool advance(unsigned target,float forward,uintptr_t bone=0) {
+      if (!target || !(forward>0)) { *this={}; return false; }
+      if (target!=id || bone!=limb) { travel=0; id=target; limb=bone; }
       travel+=forward;
       return travel>=VrStabPush;
     }
@@ -216,9 +247,23 @@ namespace dxvk {
     return {health,limb,hit.stumble || (blunt && (head||leg) && hit.impulse>=3.1f)};
   }
 
-  inline VrVector3 vrBladeResistance(VrVector3 normal,float penetration,float yield) {
-    return normal*std::clamp(penetration-yield,0.f,.14f*VrGameUnitsPerMetre);
-  }
+  struct VrContactResponse {
+    float swing=0;
+    static float smooth(float t) {
+      t=std::clamp(t,0.f,1.f);
+      return t*t*(3.f-2.f*t);
+    }
+    void update(float speed,float weight,float dt) {
+      float target=smooth((speed*(weight+4.f)-20.f)/30.f);
+      swing+=(target-swing)*(1.f-std::exp(-dt/(target>swing ? .02f : .2f)));
+    }
+    VrVector3 correction(VrVector3 normal,float depth,float radius) const {
+      if (!(radius>0 && depth>0)) return {};
+      float t=smooth(depth/(radius*(1.f-VrNpcThrough)));
+      float resistance=(1.f-VrNpcJelly)*(1.f-std::max(t*t*t*t,swing));
+      return normal*std::min(depth*resistance,.14f*VrGameUnitsPerMetre);
+    }
+  };
 
   // Bounded soft joint. The point can slide along the entry direction.
   // Never teleport or parent an actor to a controller.
