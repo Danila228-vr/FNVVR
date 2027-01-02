@@ -2078,10 +2078,10 @@ namespace dxvk {
     for (uint32_t i = 0; i < fingerCount; i++)
       writeRotation(fingers[i].bone, VrGame::ObjectLocalRotation, fingers[i].rotate);
 
-    if (!fist || !form) m_worn={};
+    if (!fist || !form) m_worn = VrWornEdge();
     else {
       if (m_worn.form!=uintptr_t(form)) {
-        m_worn={};
+        m_worn = VrWornEdge();
         m_worn.form=uintptr_t(form);
         m_wornId=0;
         auto id=readField<uint32_t>(form,VrGame::FormId);
