@@ -400,3 +400,21 @@ TEST_CASE(ao_pacing_never_starves_or_delays_a_critical_refresh) {
   CHECK(!b.schedule(false,false,true));
   CHECK(b.schedule(true,false,false));
 }
+
+TEST_CASE(world_ao_sway_at_grid_boundary_keeps_both_buffers_aligned) {
+  for (float end : {0.f,1800.f}) for (int quality : {512,1024,2048}) {
+    VrAoGrid shown,back;
+    shown.begin({},quality,end);
+    float pitch=shown.pitch, base=shown.origin.x;
+    for (float x : {3.8f,4.2f,3.8f,4.4f,3.99f,4.1f}) {
+      back.begin({x*pitch,0,0},quality,end,false,&shown);
+      CHECK(back.origin.x==base);
+      std::swap(shown,back);
+    }
+    back.begin({4.6f*pitch,0,0},quality,end,false,&shown);
+    CHECK_NEAR((back.origin.x-base)/pitch,8.f,.0001f);
+    shown.begin({3.7f*pitch,0,0},quality,end,false,&back);
+    CHECK(shown.origin.x==back.origin.x);
+    if (end>0) CHECK(shown.local({3.7f*pitch-end-4*pitch,0,0}).x>3.5f);
+  }
+}

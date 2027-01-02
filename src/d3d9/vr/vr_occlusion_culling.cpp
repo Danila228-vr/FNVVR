@@ -552,11 +552,13 @@ namespace dxvk {
     const float* position  = &field<float>(camera, VrGame::ObjectWorldTranslation);
 
     // The renderer's camera must be the eye's
-    float dx = posAdjust[0] + invView[12] - position[0];
-    float dy = posAdjust[1] + invView[13] - position[1];
-    float dz = posAdjust[2] + invView[14] - position[2];
+    for (unsigned i=0;i<3;++i)
+      view.eyeOrigin[i]=posAdjust[i]+invView[12+i];
+    float dx = view.eyeOrigin[0] - position[0];
+    float dy = view.eyeOrigin[1] - position[1];
+    float dz = view.eyeOrigin[2] - position[2];
 
-    if (dx * dx + dy * dy + dz * dz >= 4.0f)
+    if (!(dx * dx + dy * dy + dz * dz < 4.0f))
       return false;
 
     D3DVIEWPORT9 viewport = { };

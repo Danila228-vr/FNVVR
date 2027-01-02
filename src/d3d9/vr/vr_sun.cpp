@@ -13,7 +13,7 @@ namespace dxvk {
     if (level && (vrMeshRead<uint32_t>(obj,VrGame::ObjectFlags)&VrGame::ObjectAppCulled)) return;
     auto bound=vrMeshRead<uintptr_t>(obj,VrGame::ObjectWorldBound);
     float radius=bound ? vrMeshRead<float>(bound,12) : 0;
-    if (level && radius>0 && !map.overlaps(vrMeshRead<VrVector3>(bound,0),radius)) return;
+    if ((level || obj!=m_root) && radius>0 && !map.overlaps(vrMeshRead<VrVector3>(bound,0),radius)) return;
     if (vrMeshKind(obj,VrGame::NiNodeRtti)) {
       auto node=obj;
       auto name=vrMeshRead<const char*>(node,VrGame::ObjectName);
@@ -63,7 +63,7 @@ namespace dxvk {
     m_groups.clear();
     vrVisitCells(false,[&](uintptr_t node,bool){
       if (node && m_live.insert(node).second) m_groups.push_back(node);
-    });
+    },true); // Never bake movable clutter into a long-lived static map.
     if (m_groups.empty() && m_root && m_live.insert(m_root).second)
       m_groups.push_back(m_root);
     if (!m_sorted) {
@@ -73,9 +73,15 @@ namespace dxvk {
         visit(group,map,0);
         if (expired()) return false;
       }
-      // Stable ordering prevents flicker at the triangle limit.
-      std::stable_sort(m_candidates.begin(),m_candidates.end(),
-        [](const Candidate& a,const Candidate& b){return a.radius>b.radius;});
+      // A new current cell changes traversal order. Break equal-radius
+      // ties by identity so repeated meshes keep the same budget priority.
+      std::sort(m_candidates.begin(),m_candidates.end(),
+        [](const Candidate& a,const Candidate& b) {
+          return a.radius!=b.radius ? a.radius>b.radius : a.object<b.object;
+        });
+      // Avoid repeatedly copying the growing triangle stream during
+      // a slice. Cap the reservation at the actual triangle budget.
+      m_vertices.reserve(std::min<size_t>(3u*m_remaining,m_candidates.size()*384u));
       m_sorted=true;
       for (auto it=m_cache.begin();it!=m_cache.end();) {
         if (m_frame-it->second.stamp>800) {
@@ -177,7 +183,7 @@ namespace dxvk {
     d->SetRenderState(D3DRS_ZWRITEENABLE,TRUE);
     d->SetRenderState(D3DRS_ZFUNC,D3DCMP_LESS);
     d->SetRenderState(D3DRS_DEPTHBIAS,0);
-    float slope=1.5f;
+    float slope=VrSunMap::casterSlope;
     DWORD bits;
     std::memcpy(&bits,&slope,sizeof(bits));
     d->SetRenderState(D3DRS_SLOPESCALEDEPTHBIAS,bits);
@@ -232,14 +238,14 @@ namespace dxvk {
     // startup, teleportation or a time jump. Budget one map per pair.
     unsigned urgent=3;
     for (unsigned i=0;i<3;i++)
-      if (!m_maps[i].stamp || !m_maps[i].map.covers(centre,sun,radii[i])) urgent=i;
-    if (m_build<3 && (!m_buildMap.covers(centre,sun,radii[m_build]) ||
+      if (!m_maps[i].stamp || !m_maps[i].map.covers(centre,sun,radii[i],i)) urgent=i;
+    if (m_build<3 && (!m_buildMap.covers(centre,sun,radii[m_build],m_build) ||
         (urgent<3 && urgent>m_build))) m_build=3;
     bool permitted=m_budget.allow(frame,aoMs,urgent==2);
     for (unsigned j=0;permitted && j<3;j++) {
       unsigned i=m_build<3 ? m_build : urgent<3 ? urgent : (m_next+j)%3;
       auto& c=m_maps[i];
-      if (m_build==3 && urgent==3 && (frame<c.retry || (frame-c.stamp<540 && !c.map.stale(centre,sun,radii[i])))) continue;
+      if (m_build==3 && urgent==3 && (frame<c.retry || (frame-c.stamp<540 && !c.map.stale(centre,sun,radii[i],i)))) continue;
       auto start=std::chrono::steady_clock::now();
       auto charge=[&] {
         double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
@@ -266,7 +272,7 @@ namespace dxvk {
       }
       m_build=3;
       // Do not clear a usable map on a transient streaming miss.
-      if (m_vertices.empty() && c.stamp && c.map.covers(centre,sun,radii[i])
+      if (m_vertices.empty() && c.stamp && c.map.covers(centre,sun,radii[i],i)
           && frame-c.stamp<600) {
         charge();
         c.retry=frame+30;
@@ -297,13 +303,21 @@ namespace dxvk {
     unsigned source=3;
     for (int i=2;i>=0;--i) {
       auto& c=m_maps[i];
-      if (c.stamp && (c.map.covers(centre,sun,radii[i]) ||
+      if (c.stamp && (c.map.covers(centre,sun,radii[i],i) ||
           (i==2 && c.map.partialFar(centre,sun,radii[i])))) {
         source=i;
         // On late refreshes ease back from the coarser map over several
         // stereo pairs. A normal in-coverage refresh stays fully weighted.
         c.weight=i==2 ? 1.f : std::min(c.weight+.125f,c.map.weight(centre,sun));
-      } else c.weight=0;
+        if (i<2) {
+          float split=c.map.split(centre,i);
+          // Ease outward on replacement. Contract immediately for coverage.
+          m_split[i]=c.weight<=.125f ? split : std::min(split,m_split[i]+.025f*VrSunMap::radii[i]);
+        }
+      } else {
+        c.weight=0;
+        if (i<2) m_split[i]=VrSunMap::splits[i];
+      }
       if (source==3) return;
       m_source[i]=source;
     }
@@ -312,7 +326,7 @@ namespace dxvk {
   }
 
   bool VrSun::bind(IDirect3DDevice9* d, VrVector3 eye, UINT size, float opacity) {
-    float params[]={m_strength*opacity,1.f/std::max(size,1u),VrSunMap::splits[0],VrSunMap::splits[1]};
+    float params[]={m_strength*opacity,1.f/std::max(size,1u),m_split[0],m_split[1]};
     if (FAILED(d->SetPixelShaderConstantF(10,params,1))) return false;
     if (!m_strength) return true;
     for (unsigned i=0;i<3;i++) {

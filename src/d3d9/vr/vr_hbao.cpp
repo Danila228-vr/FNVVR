@@ -456,6 +456,12 @@ namespace dxvk {
 
   void VrWorldAo::draw(void* camera) {
     if (!m_size || !m_ready) return;
+    bool volume=m_useAo && m_nearReady && m_options.index[VrGraphics::Mode]!=2
+        && (m_scene.filled || (m_farReady && m_farScene.filled));
+    bool useAO=m_useAo && (volume || m_options.index[VrGraphics::Mode]!=1);
+    // The first eye already established that this pair has no sunlight.
+    // Avoid a second state capture and potentially a full MSAA depth resolve.
+    if (!useAO && (!m_sunSize || m_sun.inactiveFor(m_frame))) return;
     Com<IDirect3DSurface9> rt[4], ds;
     D3DSURFACE_DESC color = {}, depth = {};
     if (FAILED(m_device->GetRenderTarget(0, &rt[0])) || !rt[0] || FAILED(rt[0]->GetDesc(&color))
@@ -522,9 +528,6 @@ namespace dxvk {
       m_device->SetRenderState(D3DRS_MULTISAMPLEMASK, 0xffffffffu);
       m_device->SetRenderState(D3DRS_COLORWRITEENABLE, 7);
       if (m_sunSize) m_sun.update(m_device,m_frame,m_centre,m_sunFade.end,m_sunSize,m_expensive ? std::max(m_aoFrameMs,1.5) : m_aoFrameMs);
-      bool volume=m_useAo && m_nearReady && m_options.index[VrGraphics::Mode]!=2
-          && (m_scene.filled || (m_farReady && m_farScene.filled));
-      bool useAO=m_useAo && (volume || m_options.index[VrGraphics::Mode]!=1);
       if (!useAO && !m_sun.active()) return true;
       if (FAILED(m_device->SetFVF(D3DFVF_XYZRHW | D3DFVF_TEX1))) return false;
       for (DWORD i = 0; i < 2; ++i) {
@@ -537,7 +540,10 @@ namespace dxvk {
         m_device->SetSamplerState(i, D3DSAMP_SRGBTEXTURE, FALSE);
       }
       const auto& grid = m_scene.grid;
-      const auto position = *reinterpret_cast<const VrVector3*>(uintptr_t(camera) + VrGame::ObjectWorldTranslation);
+      // Use the origin that produced this depth buffer. The scene node
+      // can be offset by almost two world units from the renderer.
+      const VrVector3 position={view.eyeOrigin[0],view.eyeOrigin[1],view.eyeOrigin[2]};
+      projection.alignDepthSamples(view.width,view.height);
       const auto eye = volume ? grid.local(position) : VrVector3{};
       float step = 1.0f / float(m_size);
       // Furthest possible receiver in the volume. A conservative sphere
@@ -596,7 +602,8 @@ namespace dxvk {
            || !pass(m_surface[1-i].ptr(), m_ao[i].ptr(), m_filter.ptr(), m_size, m_size)) return false;
         }
       }
-      float sunFade[]={m_sunFade.start,m_sunFade.end,0,0};
+      float sunZ=m_sun.active() ? m_sunFade.end+vrLength(position-m_centre) : 0.f;
+      float sunFade[]={m_sunFade.start,m_sunFade.end,sunZ,std::max(sunZ,useAO ? maxZ : 0.f)};
       if (FAILED(m_device->SetPixelShaderConstantF(25,sunFade,1))) return false;
       if (!m_sun.bind(m_device,position,m_sunSize,m_options.darkness())) return false;
       // Multiply RGB in place. Keep the game's HDR alpha untouched.

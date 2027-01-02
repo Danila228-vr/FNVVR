@@ -86,37 +86,47 @@ namespace dxvk {
       row[2][2]=-light.z/(2*reach);
       row[2][3]=.5f+std::round(dot3(light,head)/texel)*texel/(2*reach);
     }
-    // Scale all depth offsets by this cascade's light-space footprint.
+    // A 2x2 filter reaches <1 texel on either axis. Twice the maximum
+    // polygon depth slope covers the worst diagonal tap. Compute it once
+    // per triangle in the light pass, independent of eye derivatives.
+    static constexpr float casterSlope=2.f;
     std::array<float,3> bias() const {
       float unit=texel/(2.f*reach);
-      return {std::max(.10f,.55f*texel)/(2.f*reach),.8f*unit,2.f/unit};
+      return {std::max(.10f,.55f*texel)/(2.f*reach),0.f,2.f/unit};
     }
     bool overlaps(VrVector3 p, float r) const {
       return std::abs(project(row[0],p))<=1+r/radius
           && std::abs(project(row[1],p))<=1+r/radius
           && std::abs(project(row[2],p)-.5f)<=.5f+r/(2*reach);
     }
-    // Crossfade to the parent before the current split runs out of coverage.
-    float weight(VrVector3 head,VrVector3 sun) const {
+    // A translated eye only consumes margin along the light camera's
+    // axes. Motion along the light ray has a much larger depth budget.
+    float drift(VrVector3 head) const {
       VrVector3 d={head.x-centre.x,head.y-centre.y,head.z-centre.z};
-      float motion=dot3(d,d)/(radius*radius);
-      float a=std::clamp((.0144f-motion)/.0054f,0.f,1.f);
+      auto shift=[&](unsigned i) {
+        return std::abs(row[i][0]*d.x+row[i][1]*d.y+row[i][2]*d.z);
+      };
+      return std::max({shift(0),shift(1),2.f*shift(2)});
+    }
+    // Inner maps have a parent. As the player walks, shrink only the
+    // outer blend ring, retaining high resolution around both eyes.
+    // 4% covers the texel snap, PCF footprint and edge fade even at 128.
+    float split(VrVector3 head,unsigned i) const {
+      return std::clamp((.96f-drift(head))*radii[i],0.f,splits[i]);
+    }
+    float weight(VrVector3 head,VrVector3 sun) const {
+      float a=std::clamp((.52f-drift(head))/.12f,0.f,1.f);
       float b=std::clamp((dot3(light,sun)-.9995f)/.0003f,0.f,1.f);
       return std::min(a,b);
     }
-    bool covers(VrVector3 head, VrVector3 sun, float extent) const {
-      VrVector3 d={head.x-centre.x,head.y-centre.y,head.z-centre.z};
-      return radius==extent && dot3(d,d)<=.0144f*extent*extent && dot3(light,sun)>=.9995f;
+    bool covers(VrVector3 head,VrVector3 sun,float extent,unsigned i=2) const {
+      return radius==extent && drift(head)<=(i==2 ? .12f : .52f) && dot3(light,sun)>=.9995f;
     }
-    // A rebuild can miss its deadline. Keep the last far map available
-    // for the part of the world it still contains, never across a teleport.
     bool partialFar(VrVector3 head,VrVector3 sun,float extent) const {
-      VrVector3 d={head.x-centre.x,head.y-centre.y,head.z-centre.z};
-      return radius==extent && dot3(d,d)<=.09f*extent*extent && dot3(light,sun)>=.9995f;
+      return radius==extent && drift(head)<=.30f && dot3(light,sun)>=.9995f;
     }
-    bool stale(VrVector3 head, VrVector3 sun, float extent) const {
-      VrVector3 d={head.x-centre.x,head.y-centre.y,head.z-centre.z};
-      return radius!=extent || dot3(d,d)>.0064f*extent*extent || dot3(light,sun)<.999985f;
+    bool stale(VrVector3 head,VrVector3 sun,float extent,unsigned i=2) const {
+      return radius!=extent || drift(head)>(i==2 ? .08f : .16f) || dot3(light,sun)<.999985f;
     }
   };
 }

@@ -42,8 +42,8 @@ namespace dxvk {
   class VrAoGrid {
   public:
     using Cells = std::vector<uint32_t>;
-    bool begin(VrVector3 eye, int resolution, float farEnd = 0, bool clear = true);
-    // Keep the entire blend inside the fine field despite snapping (4),
+    bool begin(VrVector3 eye, int resolution, float farEnd = 0, bool clear = true, const VrAoGrid* visible = nullptr);
+    // Keep the entire blend inside the fine field despite snapping (4.5),
     // movement before the next refresh (up to 16 world units), and taps (6).
     float blendEnd() const { return (side*.5f - 11.f)*pitch - 16.f; }
     void triangle(VrVector3 a, VrVector3 b, VrVector3 c, Cells& cells) const;

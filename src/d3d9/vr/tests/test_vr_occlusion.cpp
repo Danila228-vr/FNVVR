@@ -219,3 +219,22 @@ TEST_CASE(opaque_eye_projection_round_trip) {
     }
   }
 }
+
+TEST_CASE(opaque_integer_pixel_centres_match_sampled_eye_depth) {
+  for (bool reversed : {false,true}) for (float shift : {-.13f,.13f}) {
+    auto v=eyeView(reversed);
+    v.width=2123;
+    v.height=2160;
+    v.proj[8]=shift;
+    v.proj[9]=-.07f;
+    VrDepthProjection p;
+    CHECK(v.depthProjection(reversed,p));
+    p.alignDepthSamples(v.width,v.height);
+    for (float x : {0.f,1061.f,2122.f}) for (float y : {0.f,1080.f,2159.f}) {
+      float u=(x+.5f)/v.width, w=(y+.5f)/v.height;
+      float rx=p.left+u*p.width, ry=p.top+w*p.height;
+      CHECK_NEAR((1+rx*v.proj[0]+shift)*.5f*v.width,x,.001f);
+      CHECK_NEAR((1-ry*v.proj[5]-v.proj[9])*.5f*v.height,y,.001f);
+    }
+  }
+}

@@ -42,6 +42,7 @@ namespace dxvk {
     Cascade m_maps[3];
     VrSunDirection m_direction;
     unsigned m_source[3]={0,1,2};
+    float m_split[2]={};
     unsigned m_rebuilds=0, m_rendered=0;
     double m_rebuildMs=0;
     Com<IDirect3DSurface9> m_dummy;
@@ -63,6 +64,9 @@ namespace dxvk {
     // Called within the opaque pass state block. Only the first eye updates maps.
     void update(IDirect3DDevice9* device, unsigned frame, VrVector3 centre, float range, UINT size, double aoMs);
     bool active() const { return m_strength>0; }
+    bool inactiveFor(unsigned frame) const {
+      return m_failed || (m_frame==frame && !active());
+    }
     bool bind(IDirect3DDevice9* device, VrVector3 eye, UINT size, float opacity);
   };
 }

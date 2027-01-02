@@ -10,16 +10,26 @@ namespace dxvk {
     return {start, start + range};
   }
 
-  bool VrAoGrid::begin(VrVector3 eye, int resolution, float farEnd, bool clear) {
+  bool VrAoGrid::begin(VrVector3 eye, int resolution, float farEnd, bool clear, const VrAoGrid* visible) {
     // About 6.4 m across. Move the window in eight-cell increments.
     int n = resolution <= 512 ? 80 : resolution <= 1024 ? 112 : 144;
-    // Separate coarse cascade. Reserve 4 cells for snapping, 3 for travel
-    // and 5 for filtering. Changing pitch invalidates cached cell indices.
+    // Separate coarse cascade. Reserve 4.5 cells for snapping, 4 for travel
+    // and 3.5 for filtering. Changing pitch invalidates cached cell indices.
     float oldPitch = pitch;
     pitch = 448.f / n;
     if (farEnd > 0) pitch = std::max(pitch, farEnd / (n*.5f - 12.f));
     auto snap = [&](float x) { return (std::floor(x / (8*pitch) + .5f)*8 - n/2)*pitch; };
     VrVector3 base = {snap(eye.x), snap(eye.y), snap(eye.z)};
+    // Both worker buffers must follow the published window. Half a cell
+    // of hysteresis avoids rebuilding back and forth during head sway.
+    if (visible && visible->side==n && visible->pitch==pitch) {
+      auto keep=[&](float x,float origin) {
+        return std::abs(x-(origin+n*.5f*pitch))<=4.5f*pitch;
+      };
+      if (keep(eye.x,visible->origin.x)) base.x=visible->origin.x;
+      if (keep(eye.y,visible->origin.y)) base.y=visible->origin.y;
+      if (keep(eye.z,visible->origin.z)) base.z=visible->origin.z;
+    }
     bool moved = pitch != oldPitch || n != side || base.x != origin.x || base.y != origin.y || base.z != origin.z;
     origin = base;
     side = n;

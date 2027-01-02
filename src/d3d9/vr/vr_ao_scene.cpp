@@ -39,7 +39,7 @@ namespace dxvk {
     m_budget = farEnd > 0 ? 8000 : 16000;
     auto root = read<uintptr_t>(VrGame::ShadowSceneNodes,0);
     batch.oldOrigin=grid.origin;
-    batch.grid.begin(eye,resolution,farEnd,false);
+    batch.grid.begin(eye,resolution,farEnd,false,&grid);
     batch.moved=batch.grid.origin.x!=grid.origin.x || batch.grid.origin.y!=grid.origin.y
              || batch.grid.origin.z!=grid.origin.z;
     auto player = read<uintptr_t>(VrGame::Player,0);

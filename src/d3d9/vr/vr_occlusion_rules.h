@@ -7,6 +7,14 @@ namespace dxvk {
 
   struct VrDepthProjection {
     float left, top, width, height, offset, scale;
+
+    // D3D9 raster samples are at integer coordinates. The fullscreen
+    // quad reads depth at texture centres (i+.5)/size. Undo that offset
+    // only on the ray, keeping depth reads exactly centred.
+    void alignDepthSamples(float w,float h) {
+      left-=.5f*width/w;
+      top-=.5f*height/h;
+    }
   };
 
   /**
@@ -35,6 +43,7 @@ namespace dxvk {
    */
   struct VrOcclusionView {
     float posAdjust[3] = { };
+    float eyeOrigin[3] = { };
     float view[16]     = { };
     float proj[16]     = { };
     float x      = 0.0f;

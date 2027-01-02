@@ -65,9 +65,13 @@ float contacts(float2 uv, float3 p, float3 n, float footprint) {
     float span = max(max(6.0*footprint, 3.0*aoPixel), min(18.0+p.z*0.012, p.z*0.055));
     float2 stepUV = span / (p.z * abs(ray.zw));
     float sum = 0;
+    // Compile-time rotation constants for each quality tier. Advance
+    // before border rejection so clipped samples cannot repeat a direction.
+    const float stepAngle = 6.28318530718/DIRECTIONS;
+    float2 dir = float2(cos(.125*stepAngle),sin(.125*stepAngle));
     [loop] for (int k=0; k<DIRECTIONS; ++k) {
-        float phi = (k+0.125)*(6.28318530718/DIRECTIONS);
-        float2 offset = stepUV*float2(cos(phi),sin(phi));
+        float2 offset = stepUV*dir;
+        dir = dir*cos(stepAngle) + float2(-dir.y,dir.x)*sin(stepAngle);
         float2 endUV = uv+offset;
         float2 border=min(endUV,1-endUV);
         if (any(border<=0)) continue;
@@ -235,9 +239,9 @@ float4 farY : register(c20);
 float4 farZ : register(c21);
 float4 farBias : register(c22);
 
-float sunPCF(sampler2D mapZ, float4 p, float4 x, float4 y, float4 z, float4 bias, float slope) {
+float sunPCF(sampler2D mapZ, float4 p, float4 x, float4 y, float4 z, float4 bias) {
     float2 uv = float2(dot(p,x),dot(p,y))*float2(0.5,-0.5)+0.5;
-    float receiver = dot(p,z)-bias.x-bias.y*slope;
+    float receiver = dot(p,z)-bias.x;
     [branch] if (any(uv<=0) || any(uv>=1) || receiver<=0 || receiver>=1) return 0;
     float2 texel = uv/sunlight.y;
     float2 f = frac(texel);
@@ -257,24 +261,20 @@ float sunPCF(sampler2D mapZ, float4 p, float4 x, float4 y, float4 z, float4 bias
     return shade*saturate((min(edge.x,edge.y)-sunlight.y)*100.0);
 }
 
-float sunVisibility(float3 world, float3 plane) {
+float sunVisibility(float3 world) {
     float dist = length(world+eyeOffset.xyz);
     float t = dist/max(sunFade.y,1.e-5);
     [branch] if (t>=1) return 1;
     float4 p = float4(world,1);
-    // The light basis is common to the cascades within the tracking
-    // tolerance. Bound the slope correction on depth discontinuities.
-    float ndl=abs(dot(plane,normalize(farZ.xyz)));
-    float slope=min(5.0,sqrt(max(0.0,dot(plane,plane)-ndl*ndl))/max(ndl,1e-8));
     float blendA = 1-nearBias.w*(1-smoothstep(sunlight.z-.03,sunlight.z,t));
     float blendB = 1-midBias.w*(1-smoothstep(sunlight.w-.06,sunlight.w,t));
     float shade = 0;
     [branch] if (blendA<1)
-        shade = (1-blendA)*sunPCF(sunNear,p,nearX,nearY,nearZ,nearBias,slope);
+        shade = (1-blendA)*sunPCF(sunNear,p,nearX,nearY,nearZ,nearBias);
     [branch] if (blendA>0 && blendB<1)
-        shade += blendA*(1-blendB)*sunPCF(sunMid,p,midX,midY,midZ,midBias,slope);
+        shade += blendA*(1-blendB)*sunPCF(sunMid,p,midX,midY,midZ,midBias);
     [branch] if (blendA*blendB>0)
-        shade += blendA*blendB*sunPCF(sunFar,p,farX,farY,farZ,farBias,slope);
+        shade += blendA*blendB*sunPCF(sunFar,p,farX,farY,farZ,farBias);
     float fade = saturate((sunFade.y-dist)/max(sunFade.y-sunFade.x,1.e-5));
     return 1-sunlight.x*shade*fade;
 }
@@ -282,12 +282,13 @@ float sunVisibility(float3 world, float3 plane) {
 // Reconstruct at eye resolution, rejecting samples across depth discontinuities.
 float4 CompositePS(float2 uv : TEXCOORD0) : COLOR0 {
     float z = depthAt(uv);
-    // Take derivatives in uniform control flow, before the sky/range exit.
-    float3 world = toWorld(float3(ray.xy+uv*ray.zw,1)*z);
-    float3 plane = cross(ddx(world),ddy(world));
-    [branch] if (z <= 0 || z >= max(aoFade.z>0 ? aoFade.y : 0, sunlight.x>0 ? sunFade.y : 0) + length(eyeOffset.xyz)) return 1.0;
+    // Coverage bounds include the eye offset and are uniform per eye.
+    [branch] if (z <= 0 || z >= sunFade.w) return 1.0;
     float sun = 1;
-    [branch] if (sunlight.x>0) sun = sunVisibility(world,plane);
+    [branch] if (z < sunFade.z) {
+        float3 world = toWorld(float3(ray.xy+uv*ray.zw,1)*z);
+        sun = sunVisibility(world);
+    }
     [branch] if (aoFade.z==0 || z>=eyeOffset.w) return float4(sun.xxx,1);
     z = min(z,65000.0);
     float2 pos = uv / pixel.zw - 0.5;

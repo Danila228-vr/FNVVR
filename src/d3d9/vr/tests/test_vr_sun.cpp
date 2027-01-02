@@ -111,11 +111,12 @@ TEST_CASE(sun_drift_keeps_the_same_basis_and_depth_grid) {
 TEST_CASE(sun_split_loses_weight_before_coverage_expires) {
   VrSunMap m;
   m.setup({},{0,0,1},1000,1024);
-  CHECK(m.weight({80,0,0},m.light)==1);
+  CHECK(m.weight({120,0,0},m.light)==1);
+  CHECK(m.weight({399,0,0},m.light)==1);
   float last=1;
-  for (int i=81;i<=120;++i) {
+  for (int i=400;i<=520;++i) {
     auto w=m.weight({float(i),0,0},m.light);
-    CHECK(w<=last && last-w<.05f);
+    CHECK(w<=last && last-w<.01f);
     last=w;
   }
   CHECK_NEAR(last,0.f,.00001f);
@@ -129,11 +130,14 @@ TEST_CASE(sun_receiver_bias_scales_with_texel_and_slope) {
     auto bias=m.bias();
     auto depth=m.texel/(2*m.reach);
     CHECK_NEAR(depth*bias[2],2.f,1e-5f);
-    for (float slope : {0.f,1.f,2.f,5.f}) {
-      float threshold=bias[0]+slope*bias[1];
-      CHECK(threshold>depth*(.5f+.75f*slope));
-      CHECK(threshold<depth*(1.f+slope));
-    }
+    CHECK(bias[1]==0.f);
+    CHECK(bias[0]>.5f*depth && bias[0]<depth);
+    for (float dx : {-8.f,-1.f,0.f,.5f,4.f})
+      for (float dy : {-4.f,0.f,.25f,1.f,8.f}) {
+        float caster=VrSunMap::casterSlope*std::max(std::abs(dx),std::abs(dy))*depth;
+        // The diagonal of the PCF footprint is the worst case.
+        CHECK(caster+bias[0]>(std::abs(dx)+std::abs(dy))*depth);
+      }
   }
 }
 
@@ -171,4 +175,36 @@ TEST_CASE(sun_tangent_frame_is_continuous_across_the_horizon_pole) {
     }
     CHECK_NEAR(norm,1.f,.00001f);
   }
+}
+
+TEST_CASE(sun_inner_splits_hold_detail_and_stay_inside_delayed_maps) {
+  for (unsigned i:{0u,1u}) for (auto size:{128u,512u,2048u}) {
+    VrSunMap m;
+    float range=1000.f;
+    m.setup({32001,23000,0},{0,0,1},range*VrSunMap::radii[i],size);
+    for (int j=0;j<=51;++j) {
+      auto head=m.centre;
+      head.x+=j*.01f*m.radius;
+      CHECK(m.covers(head,m.light,m.radius,i));
+      CHECK(m.split(head,i)<=VrSunMap::splits[i]);
+      if (j<=15) {
+        CHECK(!m.stale(head,m.light,m.radius,i));
+        CHECK(m.split(head,i)==VrSunMap::splits[i]);
+      }
+      head.x+=range*m.split(head,i)+m.texel;
+      CHECK(m.overlaps(head,0));
+    }
+    auto jump=m.centre;
+    jump.y+=m.radius;
+    CHECK(!m.covers(jump,m.light,m.radius,i));
+    CHECK(m.weight(jump,m.light)==0);
+  }
+}
+
+TEST_CASE(sun_motion_along_light_ray_preserves_texels) {
+  VrSunMap m;
+  m.setup({},{0,0,1},80,1024);
+  CHECK(!m.stale({0,0,100},m.light,m.radius,0));
+  CHECK(m.stale({15,0,0},m.light,m.radius,0));
+  CHECK(!m.covers({0,0,4096},m.light,m.radius,0));
 }
