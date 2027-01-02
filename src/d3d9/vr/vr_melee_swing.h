@@ -4,6 +4,7 @@
 #include <mutex>
 #include <string>
 #include "vr_blade_physics.h"
+#include "vr_scene_model.h"
 #include <atomic>
 #include <memory>
 
@@ -37,6 +38,7 @@ namespace dxvk {
     /// see VrBareHand. False for the fist wearing the hand-to-hand weapon
     /// drawn, and without a weapon equipped.
     bool bare   = false;
+    const VrWornEdge* worn=nullptr;
   };
 
   /**
@@ -179,7 +181,9 @@ namespace dxvk {
       return m_guard.guarding();
     }
 
-    void physicsStep(uint8_t* player, class VrPhysicsGrab& physics);
+    void physicsStep(uint8_t* player, class VrPhysicsGrab& physics,float dt);
+    void defence(const VrMeleeDefence& pose);
+    float incomingPulse();
     VrGameCameraPose track(VrGameCameraPose target,const VrGameCameraPose& body,
       const VrBladeProfile& profile,bool supported,float dt);
     VrVector3 correction() const { return m_offset; }
@@ -188,6 +192,44 @@ namespace dxvk {
     VrBladeMotion m_motion;
     VrBladeProfile m_profile;
     VrBladePin m_pin;
+    VrStabTravel m_stab;
+    VrVector3 m_entryAxis={},m_entryPoint={};
+    struct Attack {
+      uintptr_t actor=0,weapon=0;
+      uint32_t id=0;
+      VrSegment last={};
+      VrIncomingSweep hit;
+      float age=0;
+    };
+    std::array<Attack,12> m_attacks={};
+    VrMeleeDefence m_defence;
+    float m_received=0;
+    void sampleAttacks(uint8_t* player,float dt);
+    struct Contact;
+    void resist(const Contact& contact);
+    struct Wound {
+      uint32_t id=0;
+      unsigned type=0;
+      std::string bone;
+      VrSequencePose pose;
+    };
+    Wound mark(const Contact& contact,VrStrike kind) const;
+    void queueMark(const Wound& wound);
+    void updateMarks(float dt);
+    std::array<Wound,6> m_marks;
+    unsigned m_markCount=0;
+    struct Scar {
+      std::unique_ptr<VrSceneModel> model;
+      float age=0;
+      uint32_t actor=0;
+    };
+    std::array<Scar,12> m_scars;
+    struct WornSweep {
+      VrWornEdge from,to;
+      bool bruise=false;
+    };
+    VrWornEdge m_previousClaws;
+    bool clawContact(uintptr_t actor,const WornSweep& edges,Contact& contact) const;
     uint32_t m_pinned=0,m_touching=0;
     std::string m_boneName, m_anchor;
     VrVector3 m_offset={},m_handle={};
@@ -221,6 +263,8 @@ namespace dxvk {
       float      along = 0.0f;
       VrBladeHit hit;
       VrBladeImpact impact;
+      VrVector3 normal={};
+      float penetration=0;
     };
 
     VrSwingTracker m_swing;
@@ -238,6 +282,7 @@ namespace dxvk {
      */
     struct Dealt {
       bool        seen         = false;
+      bool        stagger      = false;
       bool        limbSet      = false;
       const char* limb         = nullptr;
       float       healthDamage = 0.0f;
@@ -280,7 +325,7 @@ namespace dxvk {
     void logDealt(uintptr_t actor);
 
     uint32_t hitActors(uint8_t* player, VrSwingTracker& swing, const VrSegment& from, const VrSegment& to,
-      bool motor, bool power, bool bare);
+      bool motor, bool power, bool bare,const WornSweep* worn=nullptr);
 
     uint32_t hitWithMotor(uint8_t* player, const VrSegment& blade);
 

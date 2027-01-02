@@ -5,9 +5,18 @@
 #include <cstring>
 #include <string>
 #include "vr_math.h"
+#include "vr_weapon_aim.h"
 #include "vr_melee.h"
 
 namespace dxvk {
+
+  struct VrWornEdge {
+    uintptr_t form=0;
+    bool glove=false;
+    unsigned count=0;
+    struct Curve { VrVector3 p[9]; float radius=0; };
+    Curve curves[5]={};
+  };
 
   enum class VrEdge { Blunt, Hammer, Point, Sword, Chopper, Motor };
   enum class VrStrike { Brush, Bash, Cut, Thrust, Chop };
@@ -113,6 +122,20 @@ namespace dxvk {
     }
   };
 
+  // Stab controls expressed in metres, seconds and cosines. The two
+  // angular tests are independent: approach cone and surface incidence.
+  constexpr float VrStabSpeed=.5f;
+  constexpr float VrStabCone=.64278761f;   // cos 50
+  constexpr float VrStabNormal=.34202014f; // cos 70
+  constexpr float VrStabPush=.02f*VrGameUnitsPerMetre;
+  constexpr float VrStabSlip=.05f*VrGameUnitsPerMetre;
+  constexpr float VrStabTurn=.8660254f;
+  constexpr float VrStabGrace=.25f;
+  constexpr float VrStabCarry=.15f;
+  constexpr float VrStabTug=.4f;
+  constexpr float VrNpcJelly=.02f*VrGameUnitsPerMetre;
+  constexpr float VrNpcThrough=.05f*VrGameUnitsPerMetre;
+
   struct VrBladeImpact {
     VrStrike kind=VrStrike::Brush;
     float damage=1, impulse=0, pulse=0, depth=0, speed=0;
@@ -121,7 +144,7 @@ namespace dxvk {
   };
 
   inline VrBladeImpact vrBladeImpact(const VrBladeProfile& p,const VrSegment& blade,
-      VrVector3 motion,float along,float dt,float threshold,bool supported,bool power) {
+      VrVector3 motion,float along,float dt,float threshold,bool supported,bool power,VrVector3 normal={}) {
     VrBladeImpact hit;
     if (!(dt>0 && dt<=.085f && along>=0 && along<=1)) return hit;
     float speed=vrLength(motion)/(VrGameUnitsPerMetre*dt);
@@ -129,8 +152,10 @@ namespace dxvk {
     auto direction=vrBladeUnit(motion);
     float forward=vrDot(direction,vrBladeUnit(blade.b-blade.a));
     bool pointed=p.edge==VrEdge::Point || p.edge==VrEdge::Sword;
-    bool stab=pointed && along>=.78f && forward>.72f;
-    float minimum=std::max(.45f,threshold)*(stab ? .55f : .84f);
+    bool stab=pointed && along>=.78f && forward>=VrStabCone &&
+      (vrLength(normal)<.01f || vrDot(vrBladeUnit(blade.a-blade.b),normal)>=VrStabNormal);
+    float minimum=stab ? VrStabSpeed : std::max(.45f,threshold);
+    if (!stab && pointed && forward>.86f) return hit;
     if (speed<minimum || (forward<-.70f && pointed)) return hit;
     hit.kind=stab ? VrStrike::Thrust : p.edge==VrEdge::Chopper ? VrStrike::Chop :
              pointed ? VrStrike::Cut : VrStrike::Bash;
@@ -161,22 +186,113 @@ namespace dxvk {
     return .081f;
   }
 
+  struct VrStabTravel {
+    unsigned id=0;
+    float travel=0;
+    bool advance(unsigned target,float forward) {
+      if (!target || !(forward>0)) { id=0; travel=0; return false; }
+      if (target!=id) { travel=0; id=target; }
+      travel+=forward;
+      return travel>=VrStabPush;
+    }
+  };
+
+  struct VrLimbResponse {
+    float health=1.f, limb=1.f;
+    bool stagger=false;
+  };
+
+  // Keep the native post-armour health and limb calculation, including
+  // immunity, difficulty, weapon condition and perks. Values are relative.
+  inline VrLimbResponse vrLimbResponse(int part,const VrBladeImpact& hit) {
+    if (!hit.strikes() || part<0 || part>13) return {};
+    bool head=part==1 || part==2 || part==13;
+    bool arm=part>=3 && part<=6, leg=part>=7 && part<=12;
+    bool blunt=hit.kind==VrStrike::Bash;
+    bool deep=hit.kind==VrStrike::Thrust;
+    float health=head ? (deep ? 1.65f : 1.4f) : arm ? .78f : leg ? .86f : 1.f;
+    float limb=(arm||leg) ? (blunt || hit.kind==VrStrike::Chop ? 1.6f : 1.32f)
+                          : head && blunt ? 1.35f : 1.f;
+    return {health,limb,hit.stumble || (blunt && (head||leg) && hit.impulse>=3.1f)};
+  }
+
+  inline VrVector3 vrBladeResistance(VrVector3 normal,float penetration,float yield) {
+    return normal*std::clamp(penetration-yield,0.f,.14f*VrGameUnitsPerMetre);
+  }
+
   // Bounded soft joint. The point can slide along the entry direction.
   // Never teleport or parent an actor to a controller.
   struct VrBladePin {
     VrVector3 axis={}, offset={};
     float depth=0;
-    bool solve(VrVector3 anchor,VrSegment desired,VrVector3& correction) const {
+    float grace=0;
+    bool solve(VrVector3 anchor,VrSegment desired,VrVector3& correction,float dt=0) {
       auto delta=desired.b-(anchor+offset);
       float push=vrDot(delta,axis);
       auto side=delta-axis*push;
-      if (!(push>-.035f*VrGameUnitsPerMetre && push<depth+.22f*VrGameUnitsPerMetre
-          && vrLength(side)<.16f*VrGameUnitsPerMetre &&
-          vrDot(axis,vrBladeUnit(desired.b-desired.a))>.60f)) return false;
-      correction=side*(-.86f)+axis*(std::clamp(push,0.f,depth)-push);
+      float slip=vrLength(side);
+      float alignment=vrDot(axis,vrBladeUnit(desired.b-desired.a));
+      if (!(push>-VrStabPush && push<depth+.18f*VrGameUnitsPerMetre &&
+            slip<3*VrStabSlip && alignment>.5f)) return false;
+      if (slip>VrStabSlip || alignment<VrStabTurn) {
+        grace+=dt;
+        if (!(dt>0) || grace>=VrStabGrace) return false;
+      } else grace=0;
+      correction=side*(VrStabCarry-1.f)+axis*(std::clamp(push,0.f,depth)-push);
       return true;
     }
   };
+
+  // An incoming weapon is measured at two animation samples. This only
+  // qualifies a hit the game actually dispatched. It never deals a second hit.
+  struct VrMeleeDefence {
+    VrVector3 head={},feet={},right={},left={};
+    VrSegment guard={};
+    bool tracked=false,hasLeft=false;
+  };
+
+  struct VrIncomingSweep {
+    bool valid=false,blocked=false,dodged=false;
+    int part=-1;
+    float time=2;
+    VrVector3 point={},direction={};
+  };
+
+  inline VrIncomingSweep vrIncomingSweep(const VrMeleeDefence& player,VrSegment from,VrSegment to,float dt) {
+    VrIncomingSweep out;
+    float travel=std::max(vrLength(to.a-from.a),vrLength(to.b-from.b));
+    constexpr float M=VrGameUnitsPerMetre;
+    if (!player.tracked || !(dt>0 && dt<=.085f && travel>dt*.35f*M &&
+        travel<dt*22.f*M && vrLength(player.head-player.feet)>.55f*M)) return out;
+    out.valid=true;
+    unsigned steps=vrSweepSteps(from,to,.022f*M,64);
+    auto test=[&](VrSegment target,float radius,int part) {
+      auto c=vrSweptSegmentContact(from,to,target,steps,radius*M);
+      if (!c.touches || c.time>=out.time) return;
+      out.time=c.time;
+      out.part=part;
+      out.point=c.movingPoint;
+      out.direction=vrBladeUnit(c.motion);
+    };
+    auto shoulder=player.head-VrVector3{0,0,.24f*M};
+    auto hip=player.feet+(shoulder-player.feet)*.52f;
+    test({player.head,player.head},.15f,1);
+    test({shoulder,hip},.225f,0);
+    test({hip,player.feet},.17f,7);
+    test({shoulder,player.right},.095f,5);
+    if (player.hasLeft) test({shoulder,player.left},.095f,3);
+    // Only negate a confirmed miss through the neutral head position.
+    // Unknown rigs and attacks between samples keep native protection.
+    auto neutral=player.feet+VrVector3{0,0,1.64f*M};
+    if (out.part<0 && vrLength(player.head-neutral)>.22f*M)
+      out.dodged=vrSweptSegmentContact(from,to,{neutral,neutral},steps,.145f*M).touches;
+    if (vrLength(player.guard.b-player.guard.a)>.05f*M) {
+      auto g=vrSweptSegmentContact(from,to,player.guard,steps,.065f*M);
+      out.blocked=g.touches && g.time<out.time && g.along>.06f &&
+        std::abs(vrDot(vrBladeUnit(player.guard.b-player.guard.a),vrBladeUnit(g.motion)))<.9f;
+    }
+    return out;
+  }
 
   // Closest approach of an incoming melee blow and the raised weapon.
   inline bool vrBladeParry(VrSegment blade,VrVector3 contact,VrVector3 direction) {

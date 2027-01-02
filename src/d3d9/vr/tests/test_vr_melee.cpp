@@ -414,3 +414,81 @@ TEST_CASE(blade_motion_rejects_tracking_jump_and_follows_body) {
   motion.follow(body,turn,{},false,.014f,reset);
   CHECK(reset);
 }
+
+#include "../vr_melee_data.h"
+
+TEST_CASE(melee_tables_skip_malformed_and_ambiguous_meshes) {
+  std::istringstream input("M 1 -10 1 2 3 4 5 6\nM 0 0 1 2 3 4 5 6\n"
+    "M 1 -5 -1 -2 -3 9 10 11\nF 1 Finger1 0 0 0 1\nF 3 Finger2 0 0 0 1\n"
+    "B 00000DAD\nC 05000808 0.9 1 2 3\n");
+  VrMeleeData data(input);
+  CHECK(!data.match({1,2,3,4,5,6}));
+  auto match=data.match({-1,-2,-3,9,10,11.1f});
+  CHECK(match && match->sharp && match->grip==-5);
+  CHECK(!data.match({1,2,3,4,5,28}));
+  CHECK(data.fingers[0].size()==1 && data.fingers[1].empty());
+  CHECK(data.gloves.size()==1 && data.gloves[0]==0xdad && data.claws.empty());
+}
+
+TEST_CASE(melee_stab_cone_and_surface_angle) {
+  auto knife=VrBladeProfile::classify(1,"Knife.nif",1,false,false);
+  auto stab=[&](VrVector3 v,VrVector3 n) {
+    return vrBladeImpact(knife,{{},{0,M,0}},v*(M/72),1,1.f/72,2,false,false,n);
+  };
+  CHECK(stab({0,.6f,0},{0,-1,0}).kind==VrStrike::Thrust);
+  CHECK(!stab({0,.4f,0},{0,-1,0}).strikes());
+  CHECK(!stab({0,2,0},{1,0,0}).strikes());
+  CHECK(stab({3,0,0},{-1,0,0}).kind==VrStrike::Cut);
+}
+
+TEST_CASE(melee_stab_travel_requires_same_target_and_forward_motion) {
+  VrStabTravel t;
+  CHECK(!t.advance(11,.012f*M));
+  CHECK(!t.advance(12,.012f*M));
+  CHECK(!t.advance(12,-.001f*M));
+  CHECK(!t.advance(12,.01f*M));
+  CHECK(t.advance(12,.012f*M));
+}
+
+TEST_CASE(melee_joint_grace_and_release) {
+  VrBladePin pin={{0,1,0},{},.05f*M};
+  VrVector3 out;
+  auto side=segment({.06f*M,0,0},{.06f*M,M,0});
+  CHECK(pin.solve({0,M,0},side,out,.1f));
+  CHECK(pin.solve({0,M,0},side,out,.1f));
+  CHECK(!pin.solve({0,M,0},side,out,.06f));
+  CHECK(pin.solve({0,M,0},{{},{0,M,0}},out,.02f));
+  CHECK(!pin.solve({0,M,0},{{},{0,.97f*M,0}},out,.01f));
+}
+
+TEST_CASE(melee_zone_damage_and_resistance) {
+  VrBladeImpact hit;
+  hit.kind=VrStrike::Bash;
+  hit.impulse=3.2f;
+  CHECK(vrLimbResponse(1,hit).stagger);
+  CHECK(vrLimbResponse(7,hit).stagger);
+  CHECK(!vrLimbResponse(3,hit).stagger);
+  CHECK(vrLimbResponse(5,hit).limb>vrLimbResponse(0,hit).limb);
+  CHECK(vrLimbResponse(1,hit).health>vrLimbResponse(0,hit).health);
+  CHECK(vrLimbResponse(14,hit).health==1.f);
+  CHECK_NEAR(vrBladeResistance({1,0,0},M,0).x,.14f*M,.001f);
+  CHECK_NEAR(vrBladeResistance({1,0,0},.01f*M,VrNpcJelly).x,0,.001f);
+}
+
+TEST_CASE(melee_incoming_guard_must_intercept_before_head) {
+  VrMeleeDefence p;
+  p.tracked=true;
+  p.head={0,0,1.7f*M};
+  p.right={.25f*M,0,1.15f*M};
+  auto edge=[](float y) { return segment({-.4f*M,y*M,1.73f*M},{.4f*M,y*M,1.73f*M}); };
+  auto swing=[&]{return vrIncomingSweep(p,edge(.48f),edge(-.23f),.05f);};
+  CHECK(swing().valid && swing().part==1 && !swing().blocked);
+  p.guard=segment({0,.32f*M,1.5f*M},{0,.32f*M,2*M});
+  CHECK(swing().blocked);
+  p.guard=segment({0,-.12f*M,1.5f*M},{0,-.12f*M,2*M});
+  CHECK(!swing().blocked);
+  p.head.z=1.1f*M;
+  CHECK(swing().part<0 && swing().dodged);
+  p.tracked=false;
+  CHECK(!swing().valid);
+}

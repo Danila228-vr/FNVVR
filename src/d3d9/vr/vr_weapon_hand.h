@@ -447,6 +447,9 @@ namespace dxvk {
      * Automatic melee weapons (chainsaw, thermic lance...) run while the
      * attack control is held, see findings/melee.md §11.
      */
+    const VrWornEdge* wornEdge(const uint8_t* form) const {
+      return form && m_worn.form==uintptr_t(form) ? &m_worn : nullptr;
+    }
     const VrBladeProfile& bladeProfile() const { return m_bladeProfile; }
     VrGameCameraPose meleeTarget() const {
       if (m_hasOtherHand && m_twoHanded && m_bladeProfile.longGrip && m_grip) {
@@ -979,6 +982,10 @@ namespace dxvk {
     // weapon is in the hand this frame
     VrBlade          m_blade;
     VrBladeProfile   m_bladeProfile;
+    VrWornEdge       m_worn;
+    unsigned         m_wornId=0;
+    float            m_lowerGrip=0;
+    bool             m_adjustGrip=false;
     VrVector3        m_bladeSupport={};
     VrGameCameraPose m_meleePose={};
     bool             m_hasMeleePose=false;

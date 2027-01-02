@@ -483,7 +483,7 @@ namespace dxvk {
           renderer->m_meleeSwing->setObjectHit(objectHit);
           renderer->m_physicsGrab->setPlayerUpdateTask([objectHit, swing=renderer->m_meleeSwing.get(),
               grab=renderer->m_physicsGrab.get()] (uint8_t* player, float dt) {
-            swing->physicsStep(player,*grab);
+            swing->physicsStep(player,*grab,dt);
             objectHit->run(player, dt);
           });
         } else {
@@ -2334,6 +2334,7 @@ namespace dxvk {
     const VrControllerState& right = input.controllers[uint32_t(VrHand::Right)];
 
     if (m_handsHeldStill || state != VrGameStateKind::InGame || !m_hasReference || m_recentered || !right.isActive || !input.isHeadTracked) {
+      m_meleeSwing->defence({});
       m_meleeSwing->update(nullptr, nullptr, false, false, m_gameCameraPose, m_gameCameraPose, dt);
       m_powerCharge.reset();
       m_powerRefusal.reset();
@@ -2348,6 +2349,14 @@ namespace dxvk {
     VrGameCameraPose head = vrComputeEyeCameraPose(m_gameCameraPose,
       vrComputeEyeInReference(m_reference, input.headPose), VrGameUnitsPerMetre);
 
+    const auto& left=input.controllers[uint32_t(VrHand::Left)];
+    VrMeleeDefence defence;
+    defence.tracked=true;
+    defence.head=head.position;
+    defence.right=hand.position;
+    defence.hasLeft=left.isActive;
+    if (defence.hasLeft) defence.left=handInGame(left).position;
+    m_meleeSwing->defence(defence);
     bool manual=m_weaponHand->blade() && !m_weaponHand->bladeIsAutomatic();
     if (manual)
       hand=m_meleeSwing->track(m_weaponHand->meleeTarget(),m_gameCameraPose,
@@ -2372,12 +2381,13 @@ namespace dxvk {
       }
     }
 
-    float pulse=manual ? m_meleeSwing->pulse() : 0.f;
+    float received=m_meleeSwing->incomingPulse();
+    float pulse=std::max(received,manual ? m_meleeSwing->pulse() : 0.f);
     if (hit.count || pulse>0) {
       if (hit.power) pulse=MeleePowerHaptic;
       else if (!pulse) pulse=MeleeHitHaptic;
       m_backend.applyHaptic(VrHand::Right,pulse,MeleeHapticDuration);
-      if (manual && m_weaponHand->leftHandOnWeapon())
+      if ((manual && m_weaponHand->leftHandOnWeapon()) || (received>0 && left.isActive))
         m_backend.applyHaptic(VrHand::Left,.72f*pulse,MeleeHapticDuration);
     }
 
@@ -2396,7 +2406,8 @@ namespace dxvk {
       return;
 
     int32_t type = -1;
-    bool equipped = VrWeaponDrawn::equippedWeapon(type) != nullptr;
+    auto equippedForm=VrWeaponDrawn::equippedWeapon(type);
+    bool equipped=equippedForm!=nullptr;
 
     // No fist strikes while a script disabled fighting, nor while swimming:
     // the game refuses every attack in the water
@@ -2448,6 +2459,8 @@ namespace dxvk {
         ? vrIsFist(controller.fingerCurl)
         : input.actions.isPressed(grips[i]);
       fists[i].bare   = bare[i];
+      if (wornOnFist && out && i==uint32_t(VrHand::Right) && m_weaponHand)
+        fists[i].worn=m_weaponHand->wornEdge(equippedForm);
     }
 
     std::array<uint32_t, VrHandCount> hits = m_meleeSwing->updateFists(fists, out, m_gameCameraPose, dt);

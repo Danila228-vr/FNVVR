@@ -155,7 +155,10 @@ namespace dxvk {
         game<SceneObjectFn>(VrGame::ShadowSceneNodeRemoveObject)(scene, m_root);
     }
 
-    method<DetachChildFn>(m_parent, VrGame::NodeDetachChildSlot)(m_parent, m_root);
+    // The copy owns a reference to its root. The scene may already have
+    // detached it when a cell unloaded, invalidating the cached parent.
+    if (m_root && field<void*>(m_root,VrGame::ObjectParent)==m_parent)
+      method<DetachChildFn>(m_parent, VrGame::NodeDetachChildSlot)(m_parent, m_root);
     m_parent = nullptr;
     m_inMenu = false;
   }
