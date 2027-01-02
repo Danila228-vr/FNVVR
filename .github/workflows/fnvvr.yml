@@ -154,7 +154,7 @@ jobs:
           cp RELEASE_NOTES_RU.md dist/
           cp LICENSE dist/LICENSE-FNVVR.txt
           (cd dist && zip -qr ../FNVVR-OpenXR-Win32.zip .)
-          gh release create fnvvr-vr-1.0.18 --target "$GITHUB_SHA" \
-            --title "FNVVR 1.0.18 — контактный бой, ранения и парирование в VR" \
+          gh release create fnvvr-vr-1.0.19 --target "$GITHUB_SHA" \
+            --title "FNVVR 1.0.19 — солнечные тени, AO и физика боя" \
             --notes-file RELEASE_NOTES_RU.md \
             FNVVR-OpenXR-Win32.zip
