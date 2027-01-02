@@ -845,3 +845,37 @@ TEST_CASE(recoil_automatic_ramp_is_per_shot_and_resets_after_pause) {
   a.fire(&d,d,true);
   CHECK(a.burst==0);
 }
+
+TEST_CASE(automatic_second_round_tracks_elevated_scope_and_iron_sights) {
+  VrShotData d{6,true,1,5,36,6,.5f,.5f,.1f};
+  for (int hz : {72,90,120}) {
+    VrRecoil r;
+    VrSightHistory h;
+    auto rest=northFacing({});
+    h.displayed={&d,rest};
+    h.input(true,true,1.f/hz);
+    VrGameCameraPose shot;
+    bool latched=false;
+    CHECK(h.take(&d,{},true,shot,latched));
+    CHECK(latched && shot.forward.z==0);
+    r.fire(&d,d,true);
+    auto displayed=rest;
+    for (int i=0;i<hz/6;i++) {
+      r.step(&d,1.f/hz);
+      displayed=rest;
+      r.apply(displayed);
+      h.input(true,true,1.f/hz);
+      h.displayed={&d,displayed};
+    }
+    CHECK(h.take(&d,displayed.position,true,shot,latched));
+    CHECK(!latched);
+    CHECK(shot.forward.z>std::sin(Pi/180.f));
+    CHECK_NEAR(vrComputeAimAngles(shot.forward).pitch,-r.pitch.x,1.e-5f);
+    VrIronSight iron;
+    CHECK(iron.set(&d,displayed.position-displayed.forward*20.f,
+                   displayed.forward,displayed.position,displayed.forward));
+    CHECK_NEAR(vrLength(iron.converge(3000.f)-shot.forward),0.f,.00001f);
+    for (int i=0;i<2*hz;++i) r.step(&d,1.f/hz);
+    CHECK(!r.active(&d));
+  }
+}

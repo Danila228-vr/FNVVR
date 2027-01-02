@@ -313,6 +313,11 @@ namespace dxvk {
     constexpr uint8_t   FormByIdPrologue[]    = { 0x55, 0x8B, 0xEC, 0x51, 0xC7, 0x45, 0xFC, 0x00, 0x00, 0x00, 0x00,
                                                   0x83, 0x3D, 0xC0, 0x54, 0x1C };
     constexpr uintptr_t FormId                = 0x0C;
+
+    // Reload crash: return PC 00849DED, ECX=0 in the FormId accessor.
+    // Install only on a verified direct call to the known leaf function.
+    constexpr uintptr_t LoadFormIdCall         = 0x00849DED - 5;
+    constexpr uintptr_t FormIdAccessor         = 0x0084E3A0;
     constexpr uintptr_t ProjectileImpacts     = 0x88;
     constexpr uintptr_t ProjectileHasImpacted = 0x90;
     constexpr uint32_t  PlayerRefId           = 0x14;

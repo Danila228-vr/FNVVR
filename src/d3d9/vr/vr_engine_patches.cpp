@@ -7,10 +7,28 @@
 #include "vr_engine_patch_table.h"
 #include "vr_engine_patches.h"
 #include "vr_game_memory.h"
+#include "vr_game_addresses.h"
 
 namespace dxvk {
 
   namespace {
+
+    // A reference can be absent while the previous world is torn down.
+    // Only the reload caller gets the missing-form sentinel. Other users
+    // of the shared accessor must retain the game's original semantics.
+    uint32_t __fastcall loadFormId(const uint8_t* form, void*) {
+      if (!form) {
+        static const bool logged=[] {
+          Logger::warn("VR: skipped null form ID during save reload");
+          return true;
+        }();
+        (void)logged;
+        return 0;
+      }
+      uint32_t id;
+      std::memcpy(&id,form+VrGame::FormId,sizeof(id));
+      return id;
+    }
 
     bool groupChosen(const std::string& groups, const char* name) {
       // Config::getOption returns an empty string, not its fallback, for
@@ -121,6 +139,17 @@ namespace dxvk {
     }
 
     Logger::info(str::format("VR: ", appliedAll, " of ", totalAll, " engine patches applied"));
+
+    // Match the exact getter emitted by Misc (mov eax,[ecx+0xC], ret).
+    // Skip unknown builds and calls that a different plugin owns.
+    if (chosen[uint32_t(Group::Misc)]) {
+      constexpr uint8_t getter[]={0x8B,0x41,uint8_t(VrGame::FormId),0xC3};
+      bool guarded=VrGameMemory::matches(VrGame::FormIdAccessor,getter,sizeof(getter))
+        && VrGameMemory::redirectCall(VrGame::LoadFormIdCall,VrGame::FormIdAccessor,
+             reinterpret_cast<const void*>(&loadFormId));
+      Logger::info(guarded ? "VR: save reload form ID guard installed"
+                           : "VR: save reload form ID guard skipped (unmatched code)");
+    }
   }
 
 }

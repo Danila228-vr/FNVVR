@@ -1328,6 +1328,8 @@ namespace dxvk {
 
     if (state != m_lastGameState) {
       Logger::info(str::format("VR: Game state: ", VrGameState::name(state)));
+      if (state==VrGameStateKind::Loading && m_weaponHand)
+        m_weaponHand->resetForLoad();
       m_lastGameState = state;
     }
 

@@ -277,6 +277,16 @@ namespace dxvk {
       m_sights.input(active && m_scopesEnabled,down,dt);
     }
     void clearScopeShot() { m_sights.displayed = {}; }
+    void resetForLoad() {
+      m_sights={};
+      m_iron={};
+      m_scopeForm=nullptr;
+      m_hasHand=m_hasOtherHand=m_hasAim=m_hasCasing=m_hasScopeLens=false;
+      m_recoil={};
+      m_shotPulse={};
+      m_logKick=false;
+      for (auto& trace:m_traces) trace.id=0;
+    }
     void recordScopeShot(const VrGameCameraPose& camera) {
       m_sights.displayed = { m_scopeForm,camera };
     }

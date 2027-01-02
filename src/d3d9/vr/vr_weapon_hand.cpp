@@ -1204,6 +1204,8 @@ namespace dxvk {
               Logger::info(str::format("VR: launch scoped=", int(scoped),
                 " id=",id," kind=",unsigned(kind)," baseFlags=",unsigned(flags),
                 " weaponType=",int(data.type)," pellets=",unsigned(data.pellets),
+                " kick at launch deg=",hand.m_recoil.pitch.x*DegreesPerRadian,
+                " aim elevation deg=",-(pitch-spreadPitch)*DegreesPerRadian,
                 " hitscan=",flightFlags&1u," physical=",int(converted)," iron=",int(iron)," aligned=",int(aligned),
                 " movement before=",before.x,",",before.y,",",before.z,
                 " after=",movement.x,",",movement.y,",",movement.z,
