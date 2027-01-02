@@ -190,6 +190,16 @@ namespace dxvk {
     VrVector3 correction() const { return m_offset; }
     float pulse() { float p=m_pulse; m_pulse=0; return p; }
   private:
+    struct Reaction {
+      uintptr_t actor=0;
+      uint32_t id=0;
+      VrVector3 point={}, velocity={};
+      bool stagger=false;
+    };
+    VrInjuries m_injuries;
+    std::array<Reaction,12> m_reactions={};
+    unsigned m_reactionCount=0, m_loggedReactions=0, m_loggedMarks=0;
+    void react(VrPhysicsGrab& physics,const Reaction& hit,float dt);
     VrBladeMotion m_motion;
     VrBladeProfile m_profile;
     VrBladePin m_pin;
@@ -197,10 +207,11 @@ namespace dxvk {
     VrContactResponse m_response;
     void resolveBlade(uint8_t* player,VrPhysicsGrab& physics,const uintptr_t* actors,uint32_t end);
     VrVector3 m_entryAxis={},m_entryPoint={};
+    VrVector3 m_brake={};
     struct Attack {
       uintptr_t actor=0,weapon=0;
       uint32_t id=0;
-      VrSegment last={};
+      VrSegment last={},previous={};
       VrIncomingSweep hit;
       float age=0;
     };
@@ -226,19 +237,19 @@ namespace dxvk {
       float age=0;
       uint32_t actor=0;
     };
-    std::array<Scar,12> m_scars;
+    std::array<Scar,24> m_scars;
     struct WornSweep {
       VrWornEdge from,to;
       bool bruise=false;
     };
     VrWornEdge m_previousClaws;
     bool clawContact(uintptr_t actor,const WornSweep& edges,Contact& contact) const;
-    uint32_t m_pinned=0,m_touching=0;
+    uint32_t m_pinned=0,m_touching=0,m_clashing=0;
     std::string m_boneName, m_anchor;
     VrVector3 m_offset={},m_handle={};
     VrSegment m_from={},m_to={};
     bool m_pending=false,m_power=false,m_supported=false,m_wall=false;
-    float m_dt=0,m_threshold=2,m_pulse=0;
+    float m_dt=0,m_threshold=2,m_pulse=0,m_tugDelay=0;
     VrMeleeHit m_result;
     std::mutex m_guardLock;
     VrSegment m_raised={};

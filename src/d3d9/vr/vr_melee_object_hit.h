@@ -78,7 +78,7 @@ namespace dxvk {
     void run(uint8_t* player, float dt);
 
     // Called only during the player update while Havok is idle.
-    float barrier(uint8_t* player, const VrSegment& ray, bool& movable);
+    float barrier(uint8_t* player, const VrSegment& ray, bool& movable, uintptr_t target=0);
   private:
 
     struct Strike {

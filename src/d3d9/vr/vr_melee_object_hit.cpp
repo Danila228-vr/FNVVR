@@ -143,7 +143,7 @@ namespace dxvk {
   }
 
 
-  float VrMeleeObjectHit::barrier(uint8_t* player, const VrSegment& ray, bool& movable) {
+  float VrMeleeObjectHit::barrier(uint8_t* player, const VrSegment& ray, bool& movable, uintptr_t target) {
     uint8_t* cell  = reinterpret_cast<GetPartFn>(VrGame::RefGetParentCell)(player, nullptr);
     uint8_t* world = cell ? reinterpret_cast<GetPartFn>(VrGame::CellGetWorld)(cell, nullptr) : nullptr;
 
@@ -183,6 +183,8 @@ namespace dxvk {
       uint8_t* scene  = object ? readField<uint8_t*>(object, VrGame::CollisionSceneObject) : nullptr;
       uint8_t* ref    = scene ? reinterpret_cast<FindReferenceFn>(VrGame::FindReferenceFor3D)(scene) : nullptr;
 
+      if (target) return uintptr_t(ref)==target ?
+        std::clamp(readField<float>(pick,VrGame::PickDataHitFraction),0.f,1.f) : 1.f;
       if (ref && virtualFunction<IsActorFn>(ref, VrGame::RefIsActorSlot)(ref, nullptr))
         return 1.f;
 

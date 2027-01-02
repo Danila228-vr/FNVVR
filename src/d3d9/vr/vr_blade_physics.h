@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -54,12 +55,13 @@ namespace dxvk {
         p.edge=VrEdge::Hammer; p.radius=.055f; p.heel=.70f;
       } else if (has("axe") || has("hatchet") || has("cleaver") || has("chopper")) {
         p.edge=VrEdge::Chopper; p.radius=.037f; p.heel=.62f;
+      } else if (has("razor") || has("switchbl") || has("scalpel") || has("knif") ||
+                 has("kniv") || has("dagger") || has("spear") || has("shiv") ||
+                 has("ripper") || has("bayonet")) {
+        p.edge=VrEdge::Point; p.radius=.014f; p.heel=.21f;
       } else if (has("sword") || has("machete") || has("katana") || has("blade") ||
                  has("bumper") || has("saber") || has("shishkebab")) {
         p.edge=VrEdge::Sword; p.radius=.018f; p.heel=.16f;
-      } else if (has("knif") || has("kniv") || has("dagger") || has("spear") ||
-                 has("shiv") || has("ripper") || has("bayonet") || has("switchbl")) {
-        p.edge=VrEdge::Point; p.radius=.014f; p.heel=.21f;
       }
       return p;
     }
@@ -204,6 +206,14 @@ namespace dxvk {
     return hit;
   }
 
+  inline VrVector3 vrContactBrake(const VrBladeImpact& hit,VrVector3 motion,float time,bool injured) {
+    float stop=!injured || hit.kind==VrStrike::Bash ? .93f : hit.kind==VrStrike::Chop ? .67f : .45f;
+    // Include a small elastic rebound even for a hit right at frame end.
+    float distance=vrLength(motion)*std::clamp(1.f-time,0.f,1.f);
+    float compression=std::min(.06f,.012f*hit.impulse)*VrGameUnitsPerMetre;
+    return vrBladeUnit(motion)*(-stop*std::min(distance+compression,.14f*VrGameUnitsPerMetre));
+  }
+
   inline float vrBoneRadius(const char* name) {
     if (!name) return .085f;
     if (std::strstr(name,"Finger") || std::strstr(name,"Toe")) return .024f;
@@ -245,6 +255,72 @@ namespace dxvk {
     float limb=(arm||leg) ? (blunt || hit.kind==VrStrike::Chop ? 1.6f : 1.32f)
                           : head && blunt ? 1.35f : 1.f;
     return {health,limb,hit.stumble || (blunt && (head||leg) && hit.impulse>=3.1f)};
+  }
+
+  // Secondary contacts have already passed the fist tracker or the motor
+  // attack event. Never use the stationary motor's tip speed as damage.
+  inline VrBladeImpact vrHandImpact(float speed,bool motor,bool claw,bool padded) {
+    VrBladeImpact hit;
+    hit.kind=motor || claw ? VrStrike::Cut : VrStrike::Bash;
+    hit.speed=std::isfinite(speed) ? std::clamp(speed,0.f,12.f) : 0.f;
+    hit.damage=motor ? 1.f : std::clamp(.65f+.095f*hit.speed,.8f,1.55f);
+    hit.impulse=motor ? .68f : std::clamp(hit.speed*(padded ? .42f : .52f),.45f,4.2f);
+    return hit;
+  }
+
+  // Short-lived strain per native limb and balance per actor. No scene
+  // pointer is followed, and no synthetic CombatHit is ever generated.
+  struct VrInjuries {
+    struct Entry {
+      uintptr_t actor=0;
+      uint32_t id=0;
+      float age=0, balance=0, cooldown=0;
+      std::array<float,14> strain={};
+    };
+    std::array<Entry,16> entries={};
+    void tick(float dt) {
+      if (!(dt>0)) return;
+      for (auto& e:entries) if (e.actor) {
+        if ((e.age+=dt)>6.f) { e=Entry(); continue; }
+        e.cooldown=std::max(0.f,e.cooldown-dt);
+        e.balance=std::max(0.f,e.balance-dt*.42f);
+        for (auto& v:e.strain) v=std::max(0.f,v-dt*.18f);
+      }
+    }
+    VrLimbResponse apply(uintptr_t actor,uint32_t id,int part,const VrBladeImpact& hit,float damage) {
+      if (!actor || !id || part<0 || part>=14 || !(damage>0) || !hit.strikes()) return {};
+      auto* slot=&entries[0];
+      for (auto& e:entries) {
+        if (e.actor==actor && e.id==id) { slot=&e; break; }
+        if (!e.actor || (slot->actor && e.age>slot->age)) slot=&e;
+      }
+      auto& e=*slot;
+      if (e.actor!=actor || e.id!=id) { e=Entry(); e.actor=actor; e.id=id; }
+      e.age=0;
+      auto r=vrLimbResponse(part,hit);
+      auto& strain=e.strain[part];
+      bool head=part==1 || part==2 || part==13;
+      bool leg=part>=7 && part<=12;
+      float load=std::min(1.f,.14f*hit.impulse+.012f*damage);
+      if (hit.kind==VrStrike::Thrust) load=std::min(1.f,load+.18f);
+      r.limb*=1.f+.65f*strain;
+      strain=std::min(1.f,strain+load);
+      e.balance+=load*(head ? 1.36f : leg ? 1.22f : part==0 ? .92f : .57f);
+      r.stagger=e.cooldown<=0 && (r.stagger || e.balance>=1.f);
+      if (r.stagger) { e.balance=0; e.cooldown=1.6f; }
+      if (e.cooldown>0) e.balance=0;
+      return r;
+    }
+  };
+
+  inline VrVector3 vrStrikeDisplacement(VrVector3 velocity,VrVector3 away,bool limbMoved) {
+    float speed=vrLength(velocity)/VrGameUnitsPerMetre;
+    if (!(speed>0 && std::isfinite(speed))) return {};
+    away.z=0;
+    auto planar=VrVector3{velocity.x,velocity.y,0};
+    if (vrLength(planar)<.25f*vrLength(velocity)) planar=away;
+    float distance=std::clamp(speed*.085f,limbMoved ? .025f : .095f,.35f);
+    return vrBladeUnit(planar)*(distance*VrGameUnitsPerMetre);
   }
 
   struct VrContactResponse {
@@ -295,6 +371,45 @@ namespace dxvk {
     VrSegment guard={};
     bool tracked=false,hasLeft=false;
   };
+
+  struct VrWeaponClash {
+    float time=2.f, speed=0;
+    VrVector3 stop={},point={},direction={};
+  };
+
+  // Both weapons move during the frame. The first transverse contact
+  // takes precedence only if it precedes the contact with the victim.
+  inline VrWeaponClash vrCrossWeapons(VrSegment from,VrSegment to,VrSegment oldEnemy,
+      VrSegment enemy,float radius,float dt) {
+    constexpr float M=VrGameUnitsPerMetre;
+    if (!(dt>0 && dt<=.085f && radius>0)) return {};
+    auto travel=[](VrSegment a,VrSegment b) {
+      return std::max(vrLength(a.a-b.a),vrLength(a.b-b.b));
+    };
+    float ours=travel(from,to), theirs=travel(oldEnemy,enemy);
+    if (!(ours>=.45f*M*dt && ours<=18.f*M*dt && theirs<=22.f*M*dt)) return {};
+    if (vrSegmentDistance(to,enemy)>radius+ours+theirs) return {};
+    auto lerp=[](VrSegment a,VrSegment b,float t) {
+      return VrSegment{a.a+(b.a-a.a)*t,a.b+(b.b-a.b)*t};
+    };
+    unsigned steps=std::min(64u,1u+unsigned((ours+theirs)/(.5f*radius)));
+    for (unsigned i=0;i<=steps;++i) {
+      float t=float(i)/steps;
+      auto a=lerp(from,to,t), b=lerp(oldEnemy,enemy,t);
+      auto c=vrSegmentClosest(a,b);
+      if (c.distance>radius || c.t<.12f) continue;
+      auto pa=vrBladeAt(a,c.s),pb=vrBladeAt(b,c.t);
+      auto move=vrBladeAt(to,c.s)-vrBladeAt(from,c.s);
+      auto relative=move-(vrBladeAt(enemy,c.t)-vrBladeAt(oldEnemy,c.t));
+      auto normal=vrBladeUnit(pa-pb);
+      if (vrLength(normal)<.9f) normal=vrBladeUnit(relative)*-1.f;
+      float speed=vrClosingSpeed(relative,normal,dt);
+      if (speed<.35f || vrDot(move,normal)>=0) return {};
+      auto stop=vrBladeLimit(normal*(radius-c.distance-vrDot(relative,normal)*(1.f-t)),.16f*M);
+      return {t,speed,stop,pb,normal*-1.f};
+    }
+    return {};
+  }
 
   struct VrIncomingSweep {
     bool valid=false,blocked=false,dodged=false;

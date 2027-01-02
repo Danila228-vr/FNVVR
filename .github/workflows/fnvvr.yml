@@ -76,6 +76,7 @@ jobs:
       - name: Package OpenXR with optional OpenVR
         run: |
           mkdir -p dist/fnvvr
+          python3 src/d3d9/vr/make_wounds.py dist/Data
           cp build.32/src/d3d9/d3d9.dll dxvk.conf dist/
           cp src/d3d9/vr/openvr/*.json src/d3d9/vr/texts/*.txt dist/fnvvr/
           printf '\nd3d9.vrBackend = openxr\nd3d9.hideNvidiaGpu = False\n' >> dist/dxvk.conf
@@ -108,7 +109,13 @@ jobs:
       - name: Verify Win32 package
         run: |
           cd dist
-          test ! -e Data
+          for kind in blunt entry slash; do
+            test -s "Data/meshes/fnvvr/wound/${kind}0.nif"
+            for map in d n; do
+              test -s "Data/textures/fnvvr/wound/${kind}0_${map}.dds"
+            done
+          done
+          test "$(find Data -type f | wc -l)" = 9
           for name in low medium high filter composite scale; do
             test -s "fnvvr/worldao_$name.cso"
           done

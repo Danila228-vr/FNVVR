@@ -246,8 +246,9 @@ namespace dxvk {
     }
 
     void bladeBodies(uint8_t* player,const VrVector3& base,const VrVector3& tip,float dt);
-    void bladeContact(uintptr_t target,uint32_t id,VrVector3 point,VrVector3 velocity,float dt,bool drag);
-    void bladePush(uintptr_t target, uint32_t id, VrVector3 velocity, bool heavy);
+    bool bladeContact(uintptr_t target,uint32_t id,VrVector3 point,VrVector3 velocity,float dt,bool drag);
+    enum class BladeReaction { None, Step, Fall };
+    BladeReaction bladePush(uintptr_t target, uint32_t id, VrVector3 velocity, bool heavy, bool limbMoved=false);
   private:
 
     struct HandInput {

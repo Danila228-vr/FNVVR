@@ -546,3 +546,66 @@ TEST_CASE(melee_stab_and_filter_across_refresh_rates) {
     CHECK_NEAR(resistance.swing,1.f,.0001f);
   }
 }
+
+TEST_CASE(melee_wmx_edges_and_short_blades) {
+  for (auto path : {"WeaponModsExpanded\\weapons\\1handmelee\\straightrazor\\straightrazor.nif",
+                    "SwitchBlade.nif","CombatKnife.nif"}) {
+    auto knife=VrBladeProfile::classify(1,path,1,false,false);
+    CHECK(knife.edge==VrEdge::Point);
+    CHECK(vrBladeImpact(knife,{{},{0,.16f*M,0}},{0,M/72,0},1,1.f/72,5,false,false).kind==VrStrike::Thrust);
+  }
+  CHECK(VrBladeProfile::classify(2,"machete.nif",2,false,false).edge==VrEdge::Sword);
+}
+
+TEST_CASE(melee_limb_strain_and_balance_are_per_target) {
+  VrInjuries injuries;
+  VrBladeImpact hit;
+  hit.kind=VrStrike::Cut;
+  hit.impulse=2.5f;
+  auto first=injuries.apply(1,10,7,hit,15);
+  CHECK(!first.stagger);
+  injuries.tick(.35f);
+  CHECK_NEAR(injuries.apply(2,20,7,hit,15).limb,first.limb,.001f);
+  auto second=injuries.apply(1,10,7,hit,15);
+  CHECK(second.limb>first.limb);
+  CHECK(second.stagger);
+  CHECK(!injuries.apply(1,10,7,hit,15).stagger);
+  CHECK_NEAR(injuries.apply(1,10,10,hit,15).limb,first.limb,.001f);
+  CHECK_NEAR(injuries.apply(1,11,7,hit,15).limb,first.limb,.001f);
+  injuries.tick(7.f);
+  CHECK(!injuries.apply(1,10,7,hit,0).stagger);
+  CHECK_NEAR(injuries.apply(1,10,7,hit,15).limb,first.limb,.001f);
+}
+
+TEST_CASE(melee_contact_resists_and_deflects) {
+  auto fist=vrHandImpact(5,false,false,true);
+  auto claw=vrHandImpact(5,false,true,false);
+  auto motor=vrHandImpact(0,true,false,false);
+  CHECK(fist.kind==VrStrike::Bash && fist.impulse>0);
+  CHECK(claw.kind==VrStrike::Cut && claw.impulse>0);
+  CHECK(motor.kind==VrStrike::Cut && motor.impulse>0 && motor.damage==1.f);
+  CHECK(vrHandImpact(3,false,false,true).damage<fist.damage);
+  auto down=VrVector3{0,0,-M};
+  auto step=vrStrikeDisplacement(down,{0,20,0},false);
+  CHECK(step.y>0 && step.z==0);
+  CHECK(vrStrikeDisplacement({},down,false).z==0);
+  CHECK(vrStrikeDisplacement({M*15,0,0},{},true).x<=.351f*M);
+  auto brake=vrContactBrake(fist,down,.2f,true);
+  CHECK(brake.z>0 && brake.z<=.14f*M);
+  CHECK(vrContactBrake(claw,down,.2f,true).z<brake.z);
+  CHECK(vrContactBrake(claw,down,.2f,false).z>vrContactBrake(claw,down,.2f,true).z);
+}
+
+TEST_CASE(melee_weapon_clash_resolves_both_moving_edges_before_body) {
+  VrSegment from={{-.08f*M,0,0},{-.08f*M,.6f*M,0}};
+  VrSegment to={{.07f*M,0,0},{.07f*M,.6f*M,0}};
+  VrSegment old={{.04f*M,.3f*M,-.4f*M},{.04f*M,.3f*M,.4f*M}};
+  VrSegment guard={{-.04f*M,.3f*M,-.4f*M},{-.04f*M,.3f*M,.4f*M}};
+  auto c=vrCrossWeapons(from,to,old,guard,.04f*M,1.f/72);
+  CHECK(c.time>0 && c.time<.5f);
+  CHECK(c.stop.x<0 && c.direction.x>0);
+  CHECK(vrLength(c.stop)<=.161f*M);
+  CHECK(vrCrossWeapons(to,to,guard,guard,.04f*M,1.f/72).time>1.f);
+  CHECK(vrCrossWeapons(from,to,old,guard,.04f*M,.2f).time>1.f);
+  CHECK(vrCrossWeapons(from,to,from,to,.04f*M,1.f/72).time>1.f);
+}

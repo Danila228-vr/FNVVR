@@ -994,6 +994,7 @@ namespace dxvk {
     VrBladeProfile   m_bladeProfile;
     VrWornEdge       m_worn;
     unsigned         m_wornId=0;
+    bool             m_wornFallback=false;
     float            m_lowerGrip=0;
     bool             m_adjustGrip=false;
     VrVector3        m_bladeSupport={};

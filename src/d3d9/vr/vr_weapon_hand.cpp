@@ -2101,6 +2101,13 @@ namespace dxvk {
           }
         }
         for (auto glove:VrMeleeData::get().gloves) if (m_wornId==glove) m_worn.glove=true;
+        const char* path=readField<const char*>(form,VrGame::WeaponModelPath);
+        std::string name=path ? path : "";
+        for (auto& ch:name) if (ch>='A' && ch<='Z') ch=char(ch+32);
+        if (name.find("boxing")!=std::string::npos) m_worn.glove=true;
+        m_wornFallback=!m_worn.glove && (name.find("claw")!=std::string::npos ||
+          name.find("bladed")!=std::string::npos || name.find("mantis")!=std::string::npos ||
+          name.find("yaoguai")!=std::string::npos || name.find("beartrap")!=std::string::npos);
       }
       m_worn.count=0;
       auto palm=readVector(fist,VrGame::ObjectWorldTranslation);
@@ -2111,6 +2118,23 @@ namespace dxvk {
         curve.radius=claw.radius*size;
         for (unsigned k=0;k<9;++k)
           curve.p[k]=vrPointToHand(hand,palm+frame*(claw.points[k]*size));
+      }
+      // A replacement claw without a curve still reaches the visible tip.
+      // Reject bounds that encompass the whole character or weapon skeleton.
+      if (m_wornFallback && !m_worn.count) {
+        auto bound=readField<const uint8_t*>(weapon,VrGame::ObjectWorldBound);
+        if (bound) {
+          auto centre=vrPointToHand(hand,readVector(bound,0));
+          float r=readField<float>(bound,sizeof(VrVector3));
+          float reach=vrLength(centre)+r;
+          if (reach>.12f*VrGameUnitsPerMetre && reach<.65f*VrGameUnitsPerMetre &&
+              r>0 && vrLength(centre)>.025f*VrGameUnitsPerMetre) {
+            auto& curve=m_worn.curves[m_worn.count++];
+            curve.radius=.022f*VrGameUnitsPerMetre;
+            for (unsigned k=0;k<9;++k)
+              curve.p[k]=vrBladeUnit(centre)*(reach*(.32f+.085f*k));
+          }
+        }
       }
     }
 
@@ -4208,20 +4232,29 @@ namespace dxvk {
           }
         });
         fit.apply(m_blade);
-        if (auto match=VrMeleeData::get().match(box)) {
-          auto& p=m_bladeProfile;
+        auto match=VrMeleeData::get().match(box);
+        auto& p=m_bladeProfile;
+        if (match) {
           if (match->sharp && p.edge==VrEdge::Blunt) {
             p.edge=box[4]>32 ? VrEdge::Sword : VrEdge::Point;
             p.radius=.018f;
           }
-          if (!match->sharp && p.edge!=VrEdge::Hammer) p.edge=VrEdge::Blunt;
+          // A bounding box cannot tell a replacement razor from a blunt
+          // mesh with the same bounds. Preserve explicit blade families.
           m_lowerGrip=p.longGrip ? match->grip : 0;
+        }
+        bool known=p.edge!=VrEdge::Blunt;
+        if (!match && p.longGrip && size>.01f && box[1]<-6.f && box[1]>-32.f && box[4]>24.f)
+          m_lowerGrip=std::max(-24.f,box[1]+2.f);
+        if (match || known || m_lowerGrip!=0) {
           m_adjustGrip=true;
           auto pitch=vrGameRotationFromQuaternion(vrQuaternionFromAxisAngle({1,0,0},.34906585f));
           auto local=vrTranspose(basis)*(vrPointFromHand(hand,m_blade.tip)-pivot);
           m_blade.tip=vrPointToHand(hand,pivot+basis*(pitch*(local+VrVector3{0,-m_lowerGrip*size,0})));
         }
         m_blade.base=m_blade.tip*m_bladeProfile.heel;
+        Logger::info(str::format("VR: melee grip profile=",match ? "pack" : "mesh",
+          " edge=",int(p.edge)," adjusted=",m_adjustGrip," lower=",m_lowerGrip));
       }
       Logger::info(str::format("VR: Melee weapon blade ", vrLength(m_blade.tip - m_blade.base) / VrGameUnitsPerMetre,
         " m long, tip at ", m_blade.tip.x, ", ", m_blade.tip.y, ", ", m_blade.tip.z, " units in the hand's frame"));

@@ -2,6 +2,10 @@
 
 #include <array>
 #include <fstream>
+#include <filesystem>
+#ifdef _WIN32
+#include "vr_module_path.h"
+#endif
 #include <sstream>
 #include <vector>
 #include "vr_blade_physics.h"
@@ -29,15 +33,54 @@ namespace dxvk {
     std::vector<unsigned> gloves;
     std::array<std::vector<Finger>,2> fingers;
 
+    std::array<bool,3> wounds={};
+    std::array<bool,3> fallback={};
+
+    // Resolve the pack independently of the launcher's working directory.
+    void readPack(const std::filesystem::path& root) {
+      auto data=root/"Data";
+      auto meshes=data/"meshes"/"nvvr"/"wound";
+      if (shapes.empty()) {
+        for (const auto& path:{meshes/"melee.txt",root/"fnvvr"/"melee.txt"}) {
+          std::ifstream input(path);
+          if (!input) continue;
+          VrMeleeData pack(input);
+          if (pack.shapes.empty()) continue;
+          shapes.swap(pack.shapes);
+          fingers.swap(pack.fingers);
+          claws.swap(pack.claws);
+          gloves.swap(pack.gloves);
+          break;
+        }
+      }
+      unsigned i=0;
+      for (std::string prefix:{"blunt0","entry0","slash0"}) {
+        auto present=[&](const char* folder) {
+          auto texture=data/"textures"/folder/"wound";
+          return std::ifstream(data/"meshes"/folder/"wound"/(prefix+".nif"),std::ios::binary).good() &&
+                 std::ifstream(texture/(prefix+"_d.dds"),std::ios::binary).good() &&
+                 std::ifstream(texture/(prefix+"_n.dds"),std::ios::binary).good();
+        };
+        wounds[i]=wounds[i] || present("nvvr");
+        fallback[i]=fallback[i] || present("fnvvr");
+        ++i;
+      }
+    }
     // Parsed once at install, never opened during a swing.
     static const VrMeleeData& get() {
       static const VrMeleeData data=[]{
-        std::ifstream in("Data/meshes/nvvr/wound/melee.txt");
-        return VrMeleeData(in);
+        VrMeleeData pack;
+#ifdef _WIN32
+        auto directory=vrModuleDirectory();
+        if (!directory.empty()) pack.readPack(directory);
+#endif
+        pack.readPack(".");
+        return pack;
       }();
       return data;
     }
 
+    VrMeleeData()=default;
     explicit VrMeleeData(std::istream& in) {
       std::string line;
       for (unsigned i=0;i<512 && std::getline(in,line);++i) {
