@@ -44,7 +44,7 @@ namespace dxvk {
     std::unordered_set<uintptr_t> m_live, m_visited;
     uintptr_t m_group=0;
     size_t m_cursor=0;
-    bool m_sorted=false;
+    bool m_sorted=false, m_revisit=false;
     uintptr_t resolve(const Candidate& item) const;
     Atlas m_atlas[2];
     VrSunClock m_clock;

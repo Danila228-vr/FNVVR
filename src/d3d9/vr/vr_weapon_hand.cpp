@@ -17,8 +17,6 @@
 #include "vr_hand_fingers.h"
 #include "vr_scope_finder.h"
 #include "vr_melee.h"
-#include "vr_mesh_reader.h"
-#include "vr_melee_data.h"
 #include "vr_pipboy_touch_game.h"
 #include "vr_throw.h"
 #include "vr_weapon_hand.h"
@@ -917,7 +915,6 @@ namespace dxvk {
       ? std::min(m_actionSwing + dt / ActionSwingTime, 1.0f)
       : std::max(m_actionSwing - dt / ActionSwingTime, 0.0f);
 
-    m_hasMeleePose = false;
     m_gameCamera   = gameCamera;
     m_hasHand      = hand != nullptr;
     m_hasOtherHand = otherHand != nullptr;
@@ -951,7 +948,7 @@ namespace dxvk {
       // Fire may transiently clear IsWeaponOut during animation. Check the
       // equipped form here. Actual model placement still requires a drawn gun.
       auto form = actor ? weaponForm(actor) : nullptr;
-      m_shotPulse = m_recoil.step(form, dt);
+      m_shotPulse = m_recoil.step(form, dt, m_fireHeld);
       m_logKick = m_shotPulse.ns && m_renderKickLogs < 24;
     }
   }
@@ -1933,8 +1930,6 @@ namespace dxvk {
       m_heldForm = nullptr;
 
     if (melee && (weapon != m_heldWeapon || form != m_heldForm)) {
-      m_adjustGrip=false;
-      m_lowerGrip=0;
       m_heldWeapon = weapon;
       m_heldForm   = form;
       m_heldSettle.reset();
@@ -1951,10 +1946,6 @@ namespace dxvk {
     }
 
     bool held = melee && m_heldSettle.settled();
-    if (held && m_hasMeleePose && m_bladeMeasured && m_bladeProfile.form==uintptr_t(form)) {
-      hand=m_meleePose;
-      hand.position=hand.position-shift;
-    }
 
     // Without a weapon, or with one worn on the fist, the weapon node is
     // not where the hand is: the right hand bone takes the free hand's
@@ -2003,14 +1994,14 @@ namespace dxvk {
       }
     }
 
-    // The melee pose already accounts for both hands and contact constraints.
-    // Save the handle location once in the unmodified model frame.
+    // With both hands on a gun, it points along the line between them. A
+    // two-handed melee weapon is swung by the right hand, the left hand
+    // only rides on its handle.
     VrVector3 support = rig.rotate * (drawnHand - drawnWeapon);
     // Binoculars and the camera are not aimed: the left hand stays free and the
     // game's aim state, with its animations and slow walk, stays out of them
     VrOpticKind optic = opticKind(form);
     GripKind    grip  = optic == VrOpticKind::Scope ? weaponGrip(object) : GripKind::None;
-    if (held && !m_bladeMeasured) m_bladeSupport=VrBladeMotion::localDir(hand,support);
     updateGrip(grip, forearm != nullptr, support);
 
     VrVector3 supportInHand = vrTranspose(vrCameraRotation(hand)) * support;
@@ -2039,25 +2030,6 @@ namespace dxvk {
     std::array<SavedBone, VrFingerBoneCount> fingers;
     uint32_t fingerCount = 0;
 
-    bool adjusted=held && m_adjustGrip;
-    VrGameRotation savedWeapon;
-    VrVector3 savedPosition={};
-    if (adjusted) {
-      savedWeapon=readRotation(weapon,VrGame::ObjectLocalRotation);
-      savedPosition=readVector(weapon,VrGame::NodeLocalTranslate);
-      auto pitch=vrGameRotationFromQuaternion(vrQuaternionFromAxisAngle({1,0,0},.34906585f));
-      auto turn=savedWeapon*pitch;
-      writeRotation(weapon,VrGame::ObjectLocalRotation,turn);
-      writeVector(weapon,VrGame::NodeLocalTranslate,savedPosition+
-        turn*VrVector3{0,-m_lowerGrip*field<float>(weapon,VrGame::ObjectLocalScale),0});
-      auto palm=findObject(root,VrGame::RightHandNodeName);
-      if (palm) for (auto& f:VrMeleeData::get().fingers[m_bladeProfile.longGrip?1:0]) {
-        auto joint=findObject(palm,f.name.c_str());
-        if (!joint || fingerCount>=fingers.size()) continue;
-        fingers[fingerCount++]={joint,readRotation(joint,VrGame::ObjectLocalRotation)};
-        writeRotation(joint,VrGame::ObjectLocalRotation,vrGameRotationFromQuaternion(f.rotation));
-      }
-    }
     if (fist && !form && m_hasFingers[uint32_t(VrHand::Right)])
       fingerCount = poseRightFingers(fist, m_fingerCurls[uint32_t(VrHand::Right)], fingers);
 
@@ -2070,73 +2042,11 @@ namespace dxvk {
     writeRotation(root, VrGame::ObjectLocalRotation, rotation);
     writeVector(root, VrGame::NodeLocalTranslate, translation);
 
-    if (adjusted) {
-      writeRotation(weapon,VrGame::ObjectLocalRotation,savedWeapon);
-      writeVector(weapon,VrGame::NodeLocalTranslate,savedPosition);
-    }
     if (regripped)
       restoreThrownGrip(weapon, updateData);
 
     for (uint32_t i = 0; i < fingerCount; i++)
       writeRotation(fingers[i].bone, VrGame::ObjectLocalRotation, fingers[i].rotate);
-
-    if (!fist || !form) m_worn = VrWornEdge();
-    else {
-      if (m_worn.form!=uintptr_t(form)) {
-        m_worn = VrWornEdge();
-        m_worn.form=uintptr_t(form);
-        m_wornId=0;
-        auto id=readField<uint32_t>(form,VrGame::FormId);
-        using FileFn=uint8_t* (__fastcall*)(void*,void*,uint32_t);
-        auto data=*reinterpret_cast<void* const*>(VrGame::DataHandler);
-        if (data && VrGameMemory::matches(VrGame::DataHandlerGetCompiledFile,
-            VrGame::DataHandlerGetCompiledFilePrologue,sizeof(VrGame::DataHandlerGetCompiledFilePrologue))) {
-          auto file=reinterpret_cast<FileFn>(VrGame::DataHandlerGetCompiledFile)(data,nullptr,id>>24);
-          if (file) {
-            std::string name(reinterpret_cast<const char*>(file+VrGame::TesFileName));
-            for (auto& c:name) if (c>='A' && c<='Z') c=char(c+32);
-            const char* files[]={"falloutnv.esm","deadmoney.esm","honesthearts.esm",
-              "oldworldblues.esm","lonesomeroad.esm","gunrunnersarsenal.esm"};
-            for (unsigned j=0;j<6;++j) if (name==files[j]) m_wornId=(id&0xffffff)|(j<<24);
-          }
-        }
-        for (auto glove:VrMeleeData::get().gloves) if (m_wornId==glove) m_worn.glove=true;
-        const char* path=readField<const char*>(form,VrGame::WeaponModelPath);
-        std::string name=path ? path : "";
-        for (auto& ch:name) if (ch>='A' && ch<='Z') ch=char(ch+32);
-        if (name.find("boxing")!=std::string::npos) m_worn.glove=true;
-        m_wornFallback=!m_worn.glove && (name.find("claw")!=std::string::npos ||
-          name.find("bladed")!=std::string::npos || name.find("mantis")!=std::string::npos ||
-          name.find("yaoguai")!=std::string::npos || name.find("beartrap")!=std::string::npos);
-      }
-      m_worn.count=0;
-      auto palm=readVector(fist,VrGame::ObjectWorldTranslation);
-      auto frame=readRotation(fist,VrGame::ObjectWorldRotation);
-      auto size=field<float>(fist,VrGame::ObjectWorldScale);
-      for (const auto& claw:VrMeleeData::get().claws) if (claw.id==m_wornId && m_worn.count<5) {
-        auto& curve=m_worn.curves[m_worn.count++];
-        curve.radius=claw.radius*size;
-        for (unsigned k=0;k<9;++k)
-          curve.p[k]=vrPointToHand(hand,palm+frame*(claw.points[k]*size));
-      }
-      // A replacement claw without a curve still reaches the visible tip.
-      // Reject bounds that encompass the whole character or weapon skeleton.
-      if (m_wornFallback && !m_worn.count) {
-        auto bound=readField<const uint8_t*>(weapon,VrGame::ObjectWorldBound);
-        if (bound) {
-          auto centre=vrPointToHand(hand,readVector(bound,0));
-          float r=readField<float>(bound,sizeof(VrVector3));
-          float reach=vrLength(centre)+r;
-          if (reach>.12f*VrGameUnitsPerMetre && reach<.65f*VrGameUnitsPerMetre &&
-              r>0 && vrLength(centre)>.025f*VrGameUnitsPerMetre) {
-            auto& curve=m_worn.curves[m_worn.count++];
-            curve.radius=.022f*VrGameUnitsPerMetre;
-            for (unsigned k=0;k<9;++k)
-              curve.p[k]=vrBladeUnit(centre)*(reach*(.32f+.085f*k));
-          }
-        }
-      }
-    }
 
     // The left hand is still where the game animates it
     if (forearm && type >= WeaponTypeGrenade && type <= WeaponTypeThrown)
@@ -2867,7 +2777,7 @@ namespace dxvk {
     }
 
     if (m_twoHanded && kind == GripKind::TwoHandedMelee && !m_loggedTwoHandedMelee) {
-      Logger::info("VR: Both controllers guide the melee weapon");
+      Logger::info("VR: The melee weapon is held with both hands, the right hand swings it");
       m_loggedTwoHandedMelee = true;
     }
 
@@ -4190,72 +4100,7 @@ namespace dxvk {
     m_bladeMeasured = bound
       && vrMeasureBlade(hand, readVector(bound, 0), readField<float>(bound, sizeof(VrVector3)), m_blade);
 
-    if (m_bladeMeasured && m_heldForm) {
-      m_bladeProfile=VrBladeProfile::classify(uintptr_t(m_heldForm),
-        readField<const char*>(m_heldForm,VrGame::WeaponModelPath),
-        readField<float>(m_heldForm,VrGame::WeaponBaseWeight),
-        readField<int8_t>(m_heldForm,VrGame::WeaponAnimationType)==WeaponTypeTwoHandMelee,
-        (readField<uint8_t>(m_heldForm,VrGame::WeaponFlags)&VrGame::WeaponFlagAutomatic)!=0);
-      if (m_bladeProfile.edge!=VrEdge::Motor) {
-        std::array<float,6> box={FLT_MAX,FLT_MAX,FLT_MAX,-FLT_MAX,-FLT_MAX,-FLT_MAX};
-        auto basis=readRotation(weapon,VrGame::ObjectWorldRotation);
-        auto pivot=readVector(weapon,VrGame::ObjectWorldTranslation);
-        float size=readField<float>(weapon,VrGame::ObjectWorldScale);
-        VrBladeFit fit;
-        fit.axis=vrBladeUnit(m_blade.tip);
-        // Only on equip. Only inspect CPU vertices of visible geometry.
-        // Leave the bound estimate for GPU-only or incompatible meshes.
-        unsigned left=65536;
-        vrVisitGameObjects(uintptr_t(weapon),12,[&](uintptr_t obj,uint32_t) {
-          if (!obj || !left || (vrMeshRead<uint32_t>(obj,VrGame::ObjectFlags)&VrGame::ObjectAppCulled)
-           || !vrMeshKind(obj,VrGame::NiGeometryRtti)) return;
-          auto data=vrMeshRead<uintptr_t>(obj,VrGame::GeometryModelData);
-          if (!data || !vrMeshType(data)) return;
-          unsigned count=vrMeshRead<uint16_t>(data,VrGame::GeometryDataVertexCount);
-          auto points=vrMeshRead<uintptr_t>(data,VrGame::GeometryDataVertices);
-          if (!points || !count || count>left || !VrGameMemory::readable(points,count*sizeof(VrVector3))) return;
-          left-=count;
-          auto node=reinterpret_cast<const uint8_t*>(obj);
-          auto rotation=readRotation(node,VrGame::ObjectWorldRotation);
-          auto origin=readVector(node,VrGame::ObjectWorldTranslation);
-          auto scale=readField<float>(node,VrGame::ObjectWorldScale);
-          for (unsigned i=0;i<count;++i) {
-            auto pos=vrMeshRead<VrVector3>(points,i*sizeof(VrVector3));
-            auto world=origin+rotation*(pos*scale);
-            fit.sample(vrPointToHand(hand,world));
-            if (size>.01f) {
-              auto local=(vrTranspose(basis)*(world-pivot))*(1.f/size);
-              box[0]=std::min(box[0],local.x); box[3]=std::max(box[3],local.x);
-              box[1]=std::min(box[1],local.y); box[4]=std::max(box[4],local.y);
-              box[2]=std::min(box[2],local.z); box[5]=std::max(box[5],local.z);
-            }
-          }
-        });
-        fit.apply(m_blade);
-        auto match=VrMeleeData::get().match(box);
-        auto& p=m_bladeProfile;
-        if (match) {
-          if (match->sharp && p.edge==VrEdge::Blunt) {
-            p.edge=box[4]>32 ? VrEdge::Sword : VrEdge::Point;
-            p.radius=.018f;
-          }
-          // A bounding box cannot tell a replacement razor from a blunt
-          // mesh with the same bounds. Preserve explicit blade families.
-          m_lowerGrip=p.longGrip ? match->grip : 0;
-        }
-        bool known=p.edge!=VrEdge::Blunt;
-        if (!match && p.longGrip && size>.01f && box[1]<-6.f && box[1]>-32.f && box[4]>24.f)
-          m_lowerGrip=std::max(-24.f,box[1]+2.f);
-        if (match || known || m_lowerGrip!=0) {
-          m_adjustGrip=true;
-          auto pitch=vrGameRotationFromQuaternion(vrQuaternionFromAxisAngle({1,0,0},.34906585f));
-          auto local=vrTranspose(basis)*(vrPointFromHand(hand,m_blade.tip)-pivot);
-          m_blade.tip=vrPointToHand(hand,pivot+basis*(pitch*(local+VrVector3{0,-m_lowerGrip*size,0})));
-        }
-        m_blade.base=m_blade.tip*m_bladeProfile.heel;
-        Logger::info(str::format("VR: melee grip profile=",match ? "pack" : "mesh",
-          " edge=",int(p.edge)," adjusted=",m_adjustGrip," lower=",m_lowerGrip));
-      }
+    if (m_bladeMeasured) {
       Logger::info(str::format("VR: Melee weapon blade ", vrLength(m_blade.tip - m_blade.base) / VrGameUnitsPerMetre,
         " m long, tip at ", m_blade.tip.x, ", ", m_blade.tip.y, ", ", m_blade.tip.z, " units in the hand's frame"));
     }

@@ -133,7 +133,7 @@ namespace dxvk {
    * the health bar, the compass, the action points, the ammunition and the
    * interaction prompt alone in the same way; they are cut out of its image
    * and shown on the hands: the health bar and compass, with the action
-   * points and ammunition below them, on the back of the right hand while
+   * points and ammunition below them, on the inside of the right wrist while
    * the player looks at it, the prompt above the fingertip nearest the
    * target. The game window
    * then shows no HUD. Menus opened in game

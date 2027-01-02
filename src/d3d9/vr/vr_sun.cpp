@@ -46,7 +46,7 @@ namespace dxvk {
       if (!m_stream.count(key)) {
         // If a group appeared after sorting started, revisit the current
         // page too. Groups already committed to it are skipped in gather.
-        if (m_sorted && m_build!=16) m_build=16;
+        if (m_build!=16) m_revisit=true;
         m_pending=0xffff;
       }
       stream.insert(key);
@@ -144,7 +144,7 @@ namespace dxvk {
     auto& budget=m_remaining;
     unsigned processed=0;
     while (m_cursor<m_candidates.size() && budget) {
-      if (processed && (processed>=128 || (processed%4==0 && expired()))) return false;
+      if (processed && (processed>=512 || (processed%4==0 && expired()))) return false;
       ++processed;
       auto item=m_candidates[m_cursor++];
       if (m_seen.count(item.object)) continue;
@@ -318,7 +318,7 @@ namespace dxvk {
     }
     // Distance sizes the fixed coverage, never the receiver opacity.
     float span=std::clamp(4096.f+.75f*range,4096.f,12288.f);
-    unsigned edge=std::clamp(size/2,256u,768u);
+    unsigned edge=std::clamp(size*3/4,384u,1024u);
     if (edge!=m_edge) {
       m_edge=edge;
       m_dummy=nullptr;
@@ -344,16 +344,17 @@ namespace dxvk {
     }
     auto& atlas=m_atlas[m_target];
     if (streamed || tick || !(frame%64) || (m_pending && m_stream.empty())) scan(atlas);
-    if (m_pending && !m_stream.empty() && m_budget.allow(frame,aoMs,!m_atlas[m_front].populated)) {
+    auto position=vrMeshRead<VrVector3>(player,0x30);
+    auto nearest=atlas.layout.nextPage(atlas.origin,position,0xffff);
+    // Keep a tight per-frame time slice but do not insert idle frames
+    // while filling the local neighbourhood. Background pages stay paced.
+    bool urgent=!m_atlas[m_front].populated || (m_pending&((1u<<nearest)|0x0660u));
+    if (m_pending && !m_stream.empty() && m_budget.allow(frame,aoMs,urgent)) {
       auto start=std::chrono::steady_clock::now();
       if (m_build==16) {
-        // Fill the central four pages first, then prewarm the neighbours.
-        for (auto i:{5u,6u,9u,10u,1u,2u,4u,7u,8u,11u,13u,14u,0u,3u,12u,15u}) {
-          if (!(m_pending&(1u<<i))) continue;
-          m_build=i;
-          m_tile=atlas.origin.offset(i);
-          break;
-        }
+        m_build=atlas.layout.nextPage(atlas.origin,position,m_pending);
+        m_tile=atlas.origin.offset(m_build);
+        m_revisit=false;
         m_buildMap=atlas.layout.page(m_tile);
         m_vertices.clear();
         m_seen.clear();
@@ -396,7 +397,7 @@ namespace dxvk {
           for (auto& entry:m_keys)
             if (m_live.count(entry.first) && groupKey(entry.first)==entry.second)
               page.baked.insert(entry.second);
-          m_pending&=~(1u<<m_build);
+          if (!m_revisit) m_pending&=~(1u<<m_build);
           m_build=16;
           if (!m_pending && atlas.populated) m_front=m_target;
         }

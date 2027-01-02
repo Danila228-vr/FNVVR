@@ -182,3 +182,18 @@ TEST_CASE(glass_clutter_does_not_enable_foliage_or_glass_panes) {
   CHECK(!vrGlassProp("LeafCards"));
   CHECK(!vrGlassProp(nullptr));
 }
+
+TEST_CASE(sun_streaming_prioritises_the_current_page_in_every_quadrant) {
+  VrSunLayout layout;
+  layout.setup({0,0,1},4096,768);
+  VrSunTile origin={-2,-2};
+  for(unsigned i=0;i<16;i++) {
+    auto t=origin.offset(i);
+    VrVector3 p={(t.x+.25f)*4096,-(t.y+.75f)*4096,80};
+    CHECK(layout.nextPage(origin,p,0xffff)==i);
+    auto next=layout.nextPage(origin,p,0xffff^(1u<<i));
+    CHECK(next<16 && next!=i);
+    CHECK(layout.nextPage(origin,p,1u<<next)==next);
+  }
+  CHECK(layout.nextPage(origin,{},0)==16);
+}

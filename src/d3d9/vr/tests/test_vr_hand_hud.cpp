@@ -321,18 +321,18 @@ TEST_CASE(wrist_stack_puts_the_action_points_below_the_health_bar) {
 }
 
 
-TEST_CASE(wrist_panel_lies_on_the_back_of_the_hand) {
+TEST_CASE(wrist_panel_lies_on_the_inner_wrist) {
   VrControllerState hand = controllerAt({ 0.0f, 1.0f, -0.3f });
   VrPose pose = vrComputeWristPanelPose(hand, 0.0f);
 
-  // Right of, above and slightly behind the grip
-  CHECK_NEAR(pose.position.x,  0.05f, 1e-5f);
+  // Left of, above and slightly behind the grip
+  CHECK_NEAR(pose.position.x, -0.05f, 1e-5f);
   CHECK_NEAR(pose.position.y,  1.02f, 1e-5f);
   CHECK_NEAR(pose.position.z, -0.28f, 1e-5f);
 
-  // Faces the hand's right axis raised by the face-up angle
+  // Faces the hand's left axis raised by the face-up angle
   VrVector3 normal = vrRotate(pose.orientation, { 0.0f, 0.0f, 1.0f });
-  CHECK_NEAR(normal.x, std::cos(VrHandHudLayout::WristFaceUpAngle), 1e-5f);
+  CHECK_NEAR(normal.x, -std::cos(VrHandHudLayout::WristFaceUpAngle), 1e-5f);
   CHECK_NEAR(normal.y, std::sin(VrHandHudLayout::WristFaceUpAngle), 1e-5f);
   CHECK_NEAR(normal.z, 0.0f, 1e-5f);
 
@@ -403,7 +403,7 @@ TEST_CASE(wrist_gaze_needs_the_display_turned_towards_the_eyes) {
 
   CHECK(shown);
 
-  // Turned away, as the back of the hand is while the weapon is aimed,
+  // Turned away from the head,
   // the display stays shown for a moment and then disappears
   VrPose away = facing;
   away.orientation = vrQuaternionFromAxisAngle({ 0.0f, 1.0f, 0.0f }, 2.0f);

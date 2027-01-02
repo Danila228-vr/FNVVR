@@ -95,7 +95,7 @@ namespace dxvk {
    * \brief Parts of the interface image cut out for the hand HUD panels
    */
   struct VrHandHudCrops {
-    /// Health bar and compass, for the back of the right hand
+    /// Health bar and compass, for the inside of the right wrist
     VrInterfaceRect wrist;
     /// Action points, ammunition and weapon condition, shown below them
     VrInterfaceRect actionPoints;
@@ -230,10 +230,10 @@ namespace dxvk {
    * the frame the hands are drawn with (vrComputeControllerPoint).
    */
   struct VrHandHudLayout {
-    /// The health bar and compass are on the back of the right hand, which
-    /// faces right when the controller is held upright
-    constexpr static VrVector3 WristOffset = { -0.02f, 0.02f, 0.05f };
-    /// The display is turned from the hand's right axis towards its up
+    /// The health bar and compass are on the inside of the right wrist, which
+    /// faces left when the controller is held upright
+    constexpr static VrVector3 WristOffset = { -0.02f, 0.02f, -0.05f };
+    /// The display is turned from the hand's left axis towards its up
     /// axis by this angle, in radians (30 degrees), so that a slight turn of
     /// the wrist shows it
     constexpr static float WristFaceUpAngle = 0.5235988f;
@@ -251,10 +251,10 @@ namespace dxvk {
   };
 
   /**
-   * \brief Pose of the health bar and compass panel on the back of a hand
+   * \brief Pose of the health bar and compass panel on the inside of the wrist
    *
    * The panel's up axis runs along the hand towards the fingers, like the
-   * dial of a watch, and the panel faces outwards from the back of the hand.
+   * dial of a watch, and the panel faces outwards from the palm side of the wrist.
    * The health bar stays at WristOffset, and the panel's centre is moved
    * towards the forearm so that what is drawn below it hangs from there.
    *

@@ -45,6 +45,8 @@ namespace dxvk {
     };
 
     Spring pitch, yaw, back;
+    double elevation=0; // unwrapped target, in radians
+    bool climbing=false;
     const void* owner = nullptr;
     float omega = 30, pitchOmega = 30;
     VrShotPulse pulse;
@@ -106,11 +108,20 @@ namespace dxvk {
       float side = float(sequence >> 8) / 8388608.f - 1.f;
       side=side*(1.f+.45f*burst);
       float radians = rise * 0.017453293f;
-      // With the fast vibration spring a slow automatic can return to
-      // rest between rounds. Keep muzzle elevation through the cycle.
-      // The normalized impulse preserves the isolated shot's peak.
       pitchOmega = rapid ? std::min(omega,bounded(2.7f*rate,13.f,30.f)) : omega;
-      pitch.impulse(radians, pitchOmega);
+      if (unsupported) {
+        if (!climbing) elevation=pitch.x;
+        climbing=true;
+        elevation+=radians;
+        pitch.v=float(elevation-pitch.x)*2.71828183f*pitchOmega;
+      } else {
+        if (climbing) {
+          pitch.x=std::remainder(pitch.x,6.28318530718f);
+          pitch.v=0;
+          climbing=false;
+        }
+        pitch.impulse(radians,pitchOmega);
+      }
       yaw.impulse(radians * 0.16f * side, omega);
       float push=supported ? .84f : pistol ? 1.f : .84f+3.f*(1.f-.84f);
       back.impulse(.039f * kick * push, omega * 1.65f);
@@ -122,7 +133,7 @@ namespace dxvk {
                 int64_t(ms * 1000000.f) };
     }
 
-    VrShotPulse step(const void* form, float dt) {
+    VrShotPulse step(const void* form, float dt, bool held=false) {
       if (!form || owner != form || !std::isfinite(dt) || dt > 0.25f) {
         *this = {};
         return {};
@@ -139,7 +150,22 @@ namespace dxvk {
       // Start the first visible frame on the rising part of the impulse,
       // including when the game fires between two render submissions.
       if (out.ns && longGun && !pitch.x) dt+=.010f;
-      pitch.advance(dt, pitchOmega, unsupported && !rapid ? .33f : .24f);
+      // Bridge frame jitter between rounds, including rapid single taps.
+      float grace=rapid ? 1.5f*interval+.035f : .20f;
+      if (!unsupported) {
+        pitch.advance(dt,pitchOmega,.24f);
+      } else if (climbing && (sinceShot<=grace || (held && sinceShot<=grace+.20f))) {
+        pitch.x+=float((elevation-pitch.x)*(-std::expm1(-2.71828183f*pitchOmega*dt)));
+        pitch.v=float(elevation-pitch.x)*2.71828183f*pitchOmega;
+      } else {
+        if (climbing) {
+          // After release return by the shortest arc, never replay full turns.
+          pitch.x=std::remainder(pitch.x,6.28318530718f);
+          pitch.v=0;
+          climbing=false;
+        }
+        pitch.advance(dt,omega,3.141593f);
+      }
       yaw.advance(dt, omega, .055f);
       back.advance(dt, omega * 1.65f, unsupported && !rapid ? .095f : .065f);
       return out;

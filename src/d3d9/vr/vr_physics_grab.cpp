@@ -10,7 +10,6 @@
 #include "vr_game_addresses.h"
 #include "vr_game_memory.h"
 #include "vr_math.h"
-#include "vr_blade_physics.h"
 #include "vr_physics_grab.h"
 
 namespace dxvk {
@@ -861,107 +860,6 @@ namespace dxvk {
     }
   }
 
-
-  void VrPhysicsGrab::bladeBodies(uint8_t* player,const VrVector3& base,const VrVector3& tip,float dt) {
-    if (m_handBodies && m_handPush) m_handBodies->blade(player,base,tip,dt);
-  }
-
-  // Resolve the ragdoll afresh on every step: a lethal blow replaces
-  // animated bodies with simulated ones and a cell change invalidates both.
-  bool VrPhysicsGrab::bladeContact(uintptr_t target,uint32_t id,VrVector3 point,VrVector3 velocity,
-      float dt,bool drag) {
-    auto actor=reinterpret_cast<uint8_t*>(target);
-    if (!m_npcLimbs || !actor || !id || !(dt>0 && dt<=.085f) ||
-        reinterpret_cast<FormByIdFn>(VrGame::FormById)(id)!=actor ||
-        actor==*reinterpret_cast<uint8_t* const*>(VrGame::Player)) return false;
-    float scale=havokScale();
-    auto world=referenceWorld(actor,nullptr);
-    auto rag=readField<uint8_t*>(actor,VrGame::ActorRagdollController);
-    if (!world || !rag || !(scale>0)) return false;
-    bool dead=virtualFunction<IsDeadFn>(actor,VrGame::ActorIsDeadSlot)(actor,nullptr,0)&255;
-    bool animated=!dead && !(m_canKnockDown && knockedDown(actor));
-    if (animated) {
-      if (!canHoldLiving() || !startReaction(actor)) return false;
-      driveReaction(actor);
-      rag=readField<uint8_t*>(actor,VrGame::ActorRagdollController);
-      if (!rag) return false;
-    }
-    auto rb=readField<const uint8_t*>(rag,VrGame::RagdollRbController);
-    if (!rb) return false;
-    auto count=readField<uint32_t>(rb,VrGame::RbControllerBodyCount);
-    auto bodies=readField<uint8_t* const*>(rb,VrGame::RbControllerBodies);
-    if (!bodies || count>VrRagdollMaxBodies) return false;
-    uint8_t* nearest=nullptr;
-    unsigned index=0;
-    float unit=scale*VrGameUnitsPerMetre;
-    float best=.36f*unit;
-    for (unsigned i=0;i<count;++i) {
-      auto body=bodies[i];
-      if (!body || handsOn(body) || havokWorld(body)!=world || !isDynamic(body)) continue;
-      float distance=vrLength(readField<VrVector3>(body,VrGame::BodyPosition)-point*scale);
-      if (distance<best) { best=distance; nearest=body; index=i; }
-    }
-    if (!nearest) return false;
-    auto inverseMass=readField<float>(nearest,VrGame::BodyInverseMass);
-    if (!(inverseMass>0)) return false;
-    auto current=readField<VrVector3>(nearest,VrGame::BodyLinearVelocity);
-    auto change=velocity*scale;
-    if (drag) change=(change-current)*(1.f-std::exp(-dt*12.f));
-    auto next=current+change*std::clamp(inverseMass*4.f,.12f,1.f);
-    float speed=vrLength(next);
-    if (!std::isfinite(speed)) return false;
-    if (animated && m_canLoosen) {
-      // A raw impulse alone is immediately cancelled by the animation drive.
-      // Let the struck body yield, without releasing any held limb. Reuse
-      // the normal feedback handoff and recovery on the next player ticks.
-      auto loose=looseEntry(actor,rag);
-      if (loose && loose->ragdoll.load()==rag && !loose->held) {
-        loose->inHand.fill(1.f);
-        loose->inHand[index]=drag ? .12f : .22f;
-        auto parents=readField<const uint16_t*>(rb,VrGame::RbControllerParents);
-        if (parents) for (unsigned i=0;i<count;++i)
-          if (i!=index && parents[i]==index && bodies[i] && isDynamic(bodies[i]))
-            loose->inHand[i]=.55f;
-        loose->back=0;
-        auto weights=g_limbWeights[loose-m_loose.data()];
-        std::copy(loose->inHand.begin(),loose->inHand.end(),weights);
-        loose->interp.store(0.f);
-      }
-    }
-    auto arm=(point*scale-readField<VrVector3>(nearest,VrGame::BodyCentreOfMass))*(1.f/unit);
-    auto delta=(next-current)*(1.f/unit);
-    auto spin=vrBladeLimit(cross(arm,delta)*(.55f/(.018f+vrDot(arm,arm))),drag ? .65f : 5.f);
-    auto angular=readField<VrVector3>(nearest,VrGame::BodyAngularVelocity)+spin;
-    if (std::isfinite(vrLength(angular)))
-      setVelocity(nearest,VrGame::BodySetAngularVelocity,vrBladeLimit(angular,16.f));
-    setVelocity(nearest,VrGame::BodySetLinearVelocity,vrBladeLimit(next,11.9f*unit));
-    return true;
-  }
-
-  VrPhysicsGrab::BladeReaction VrPhysicsGrab::bladePush(uintptr_t target, uint32_t id,
-      VrVector3 velocity, bool heavy, bool limbMoved) {
-    auto actor=reinterpret_cast<uint8_t*>(target);
-    auto player=*reinterpret_cast<uint8_t* const*>(VrGame::Player);
-    if (!actor || !id || !player || actor==player ||
-        reinterpret_cast<FormByIdFn>(VrGame::FormById)(id)!=actor ||
-        (virtualFunction<IsDeadFn>(actor,VrGame::ActorIsDeadSlot)(actor,nullptr,0)&255) ||
-        virtualFunction<GetSitStateFn>(actor,VrGame::GetSitStateSlot)(actor,nullptr) ||
-        (m_canKnockDown && knockedDown(actor))) return BladeReaction::None;
-    for (const Held& held:m_hands)
-      if (held.ref==actor && held.grab.holding()) return BladeReaction::None;
-    auto away=readField<VrVector3>(actor,VrGame::RefLocation)-readField<VrVector3>(player,VrGame::RefLocation);
-    auto move=vrStrikeDisplacement(velocity,away,limbMoved);
-    if (!(vrLength(move)>0)) return BladeReaction::None;
-    if (heavy && m_canKnockDown && reinterpret_cast<ActorTestFn>(VrGame::ActorCanKnockDown)(actor,nullptr)
-        && knockDown(actor,vrBladeUnit(move)*std::max(vrLength(velocity),2.f*VrGameUnitsPerMetre)))
-      return BladeReaction::Fall;
-    // The character controller still works when ragdoll feedback is disabled.
-    if (!m_canShove) return BladeReaction::None;
-    auto controller=reinterpret_cast<GetPartFn>(VrGame::GetCharController)(actor,nullptr);
-    if (!controller) return BladeReaction::None;
-    reinterpret_cast<VelocityModFn>(VrGame::ControllerSetVelocityMod)(controller,nullptr,&move,ShoveSeconds);
-    return BladeReaction::Step;
-  }
 
   bool VrPhysicsGrab::knockedDown(uint8_t* actor) const {
     return virtualFunction<ActorTestFn>(actor, VrGame::ActorIsKnockedOutSlot)(actor, nullptr);

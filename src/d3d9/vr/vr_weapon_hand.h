@@ -11,7 +11,6 @@
 #include "vr_grab_fingers.h"
 #include "vr_magazine.h"
 #include "vr_melee.h"
-#include "vr_blade_physics.h"
 #include "vr_pipboy_size.h"
 #include "vr_reload_animation.h"
 #include "vr_scope_game.h"
@@ -274,6 +273,7 @@ namespace dxvk {
     VrShotPulse shotPulse() const { return m_shotPulse; }
 
     void sightTrigger(bool active,bool down,float dt) {
+      m_fireHeld=active && down;
       m_sights.input(active && m_scopesEnabled,down,dt);
     }
     void clearScopeShot() { m_sights.displayed = {}; }
@@ -283,6 +283,7 @@ namespace dxvk {
       m_scopeForm=nullptr;
       m_hasHand=m_hasOtherHand=m_hasAim=m_hasCasing=m_hasScopeLens=false;
       m_recoil={};
+      m_fireHeld=false;
       m_shotPulse={};
       m_logKick=false;
       for (auto& trace:m_traces) trace.id=0;
@@ -448,7 +449,7 @@ namespace dxvk {
      *    two-handed melee weapon
      */
     const VrBlade* blade() const {
-      return m_hasHand && m_hasBlade ? &m_blade : nullptr;
+      return m_hasBlade ? &m_blade : nullptr;
     }
 
     /**
@@ -457,24 +458,6 @@ namespace dxvk {
      * Automatic melee weapons (chainsaw, thermic lance...) run while the
      * attack control is held, see findings/melee.md §11.
      */
-    const VrWornEdge* wornEdge(const uint8_t* form) const {
-      return form && m_worn.form==uintptr_t(form) ? &m_worn : nullptr;
-    }
-    const VrBladeProfile& bladeProfile() const { return m_bladeProfile; }
-    VrGameCameraPose meleeTarget() const {
-      if (m_hasOtherHand && m_twoHanded && m_bladeProfile.longGrip && m_grip) {
-        auto support=VrBladeMotion::worldDir(m_hand,m_bladeSupport);
-        auto target=m_otherHand.position-m_hand.position;
-        if (vrLength(target)>.065f*VrGameUnitsPerMetre && vrLength(support)>1.f)
-          return vrComputeTwoHandedPose(m_hand,support,target);
-      }
-      return m_hand;
-    }
-    void setMeleePose(const VrGameCameraPose* pose) {
-      m_hasMeleePose=pose!=nullptr;
-      if (pose) m_meleePose=*pose;
-    }
-
     bool bladeIsAutomatic() const {
       return m_hasBlade && m_bladeAutomatic;
     }
@@ -913,6 +896,7 @@ namespace dxvk {
     VrRecoil         m_recoil;
     VrShotPulse      m_shotPulse;
     const void*      m_loggedRecoil = nullptr;
+    bool m_fireHeld=false;
     VrSightHistory   m_sights;
     bool             m_physicalBullets=false;
     struct Launch {
@@ -991,15 +975,6 @@ namespace dxvk {
     // Blade of the held melee weapon, in the hand's frame, and whether the
     // weapon is in the hand this frame
     VrBlade          m_blade;
-    VrBladeProfile   m_bladeProfile;
-    VrWornEdge       m_worn;
-    unsigned         m_wornId=0;
-    bool             m_wornFallback=false;
-    float            m_lowerGrip=0;
-    bool             m_adjustGrip=false;
-    VrVector3        m_bladeSupport={};
-    VrGameCameraPose m_meleePose={};
-    bool             m_hasMeleePose=false;
     bool             m_bladeMeasured = false;
     bool             m_hasBlade = false;
     bool             m_bladeAutomatic = false;

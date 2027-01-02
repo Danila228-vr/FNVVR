@@ -115,6 +115,22 @@ namespace dxvk {
       return {int(std::round(.5f*basis.project(basis.row[0],cell)))-2,
               int(std::round(-.5f*basis.project(basis.row[1],cell)))-2};
     }
+    // Rank pending pages by distance to their edges. This affects only
+    // work order. A walk never changes the projection of a resident tile.
+    unsigned nextPage(VrSunTile origin,VrVector3 point,unsigned pending) const {
+      float u=.5f*basis.project(basis.row[0],point)-origin.x;
+      float v=-.5f*basis.project(basis.row[1],point)-origin.y;
+      unsigned best=16;
+      float distance=0;
+      for (unsigned i=0;i<16;++i) {
+        if (!(pending&(1u<<i))) continue;
+        float dx=std::max(0.f,std::abs(u-(i%4+.5f))-.5f);
+        float dy=std::max(0.f,std::abs(v-(i/4+.5f))-.5f);
+        float d=dx*dx+dy*dy;
+        if (best==16 || d<distance) { best=i; distance=d; }
+      }
+      return best;
+    }
     VrSunMap page(VrSunTile t) const {
       auto map=basis;
       map.row[0][3]=-2.f*t.x-1;

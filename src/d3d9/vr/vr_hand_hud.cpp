@@ -285,10 +285,10 @@ namespace dxvk {
     // A panel faces along +Z with its up axis on +Y. Turned by -90 degrees
     // around X, its up axis runs forward along the hand (-Z) and it faces
     // up (+Y). Turned around the hand's forward axis, it faces the hand's
-    // right axis (+X) raised by the face-up angle.
+    // left axis (-X) raised by the face-up angle.
     VrQuaternion alongHand = vrQuaternionFromAxisAngle({ 1.0f, 0.0f, 0.0f }, -QuarterTurn);
     VrQuaternion outwards  = vrQuaternionFromAxisAngle({ 0.0f, 0.0f, 1.0f },
-      VrHandHudLayout::WristFaceUpAngle - QuarterTurn);
+      QuarterTurn - VrHandHudLayout::WristFaceUpAngle);
 
     VrPose pose;
     pose.orientation = vrNormalize(hand.aimPose.orientation * outwards * alongHand);

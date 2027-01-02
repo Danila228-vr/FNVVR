@@ -609,16 +609,19 @@ TEST_CASE(recoil_stereo_pose_and_frame_rate_independence) {
   CHECK_NEAR(vrLength(first.right),1.f,1e-6f);
 }
 
-TEST_CASE(recoil_burst_is_bounded_and_settles) {
+TEST_CASE(recoil_climbs_through_multiple_turns_and_settles_after_release) {
   VrRecoil a;
   VrShotData d {6,true,1,1,180,30,1,1,.4f};
+  float previous=0;
   for(int i=0;i<360;i++) {
     if (i%2 == 0) a.fire(&d,d,false);
     auto p = a.step(&d,1.f/72);
     CHECK((p.right>0)==(i%2 == 0));
     CHECK(p.ns <= 22000000);
-    CHECK(a.pitch.x <= .24f && a.back.x <= .065f);
+    CHECK(a.pitch.x>previous && a.back.x <= .065f);
+    previous=a.pitch.x;
   }
+  CHECK(previous>4*Pi);
   for(int i=0;i<144;i++) a.step(&d,1.f/72);
   CHECK(!a.active(&d));
 }
@@ -876,6 +879,46 @@ TEST_CASE(automatic_second_round_tracks_elevated_scope_and_iron_sights) {
                    displayed.forward,displayed.position,displayed.forward));
     CHECK_NEAR(vrLength(iron.converge(3000.f)-shot.forward),0.f,.00001f);
     for (int i=0;i<2*hz;++i) r.step(&d,1.f/hz);
+    CHECK(!r.active(&d));
+  }
+}
+
+TEST_CASE(held_fire_keeps_barrel_and_shot_aligned_without_leveling) {
+  VrShotData d{5,true,1,8,40,5,.3f,.3f,.1f};
+  for(int hz:{72,90,120}) {
+    VrRecoil r;
+    float last=0;
+    for(int i=0;i<hz*5;i++) {
+      if(i%(hz/5)==0) r.fire(&d,d,false);
+      r.step(&d,1.f/hz,true);
+      CHECK(r.pitch.x>=last);
+      last=r.pitch.x;
+      auto pose=northFacing({});
+      r.apply(pose);
+      VrSightHistory history;
+      history.displayed={&d,pose};
+      VrGameCameraPose shot;
+      bool latched=false;
+      CHECK(history.take(&d,pose.position,true,shot,latched));
+      CHECK_NEAR(shot.forward.z,std::sin(last),1.e-5f);
+      CHECK_NEAR(vrLength(shot.forward),1.f,1.e-5f);
+    }
+    CHECK(last>Pi/2);
+    for(int i=0;i<hz*2;i++) r.step(&d,1.f/hz,false);
+    CHECK(!r.active(&d));
+  }
+}
+
+TEST_CASE(pistols_and_braced_rifles_keep_normal_recovery) {
+  for (int type:{3,4,5,6,7,8,9}) {
+    VrShotData d{type,true,1,7,50,10,.5f,.5f,.1f};
+    VrRecoil r;
+    for (int i=0;i<360;i++) {
+      if (!(i%9)) r.fire(&d,d,type>=5);
+      r.step(&d,1.f/90,true);
+      CHECK(!r.climbing && r.pitch.x<=.24f);
+    }
+    for (int i=0;i<180;i++) r.step(&d,1.f/90,true);
     CHECK(!r.active(&d));
   }
 }

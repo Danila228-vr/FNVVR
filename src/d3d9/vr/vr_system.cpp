@@ -311,8 +311,6 @@ namespace dxvk {
 
     VrSwingConfig swing;
     swing.hitSpeed = config.getOption<float>("d3d9.vrMeleeHitSpeed", swing.hitSpeed);
-    swing.contactSpeed = std::clamp(config.getOption<float>("d3d9.vrMeleeContactSpeed",
-      config.getOption<float>("d3d9.vrMeleeHitSpeed", swing.contactSpeed)), .45f, 18.f);
     swing.hitsPerSecond = std::min(std::max(config.getOption<float>("d3d9.vrMeleeHitsPerSecond",
       swing.hitsPerSecond), 1.0f), 30.0f);
     swing.powerCost.base = config.getOption<int32_t>("d3d9.vrPowerAttackApCost", swing.powerCost.base);

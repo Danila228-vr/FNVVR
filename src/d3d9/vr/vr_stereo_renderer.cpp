@@ -481,9 +481,7 @@ namespace dxvk {
         if (renderer->m_meleeObjectHit) {
           VrMeleeObjectHit* objectHit = renderer->m_meleeObjectHit.get();
           renderer->m_meleeSwing->setObjectHit(objectHit);
-          renderer->m_physicsGrab->setPlayerUpdateTask([objectHit, swing=renderer->m_meleeSwing.get(),
-              grab=renderer->m_physicsGrab.get()] (uint8_t* player, float dt) {
-            swing->physicsStep(player,*grab,dt);
+          renderer->m_physicsGrab->setPlayerUpdateTask([objectHit] (uint8_t* player, float dt) {
             objectHit->run(player, dt);
           });
         } else {
@@ -2335,8 +2333,7 @@ namespace dxvk {
 
     const VrControllerState& right = input.controllers[uint32_t(VrHand::Right)];
 
-    if (m_handsHeldStill || state != VrGameStateKind::InGame || !m_hasReference || m_recentered || !right.isActive || !input.isHeadTracked) {
-      m_meleeSwing->defence({});
+    if (state != VrGameStateKind::InGame || !m_hasReference || m_recentered || !right.isActive || !input.isHeadTracked) {
       m_meleeSwing->update(nullptr, nullptr, false, false, m_gameCameraPose, m_gameCameraPose, dt);
       m_powerCharge.reset();
       m_powerRefusal.reset();
@@ -2351,21 +2348,6 @@ namespace dxvk {
     VrGameCameraPose head = vrComputeEyeCameraPose(m_gameCameraPose,
       vrComputeEyeInReference(m_reference, input.headPose), VrGameUnitsPerMetre);
 
-    const auto& left=input.controllers[uint32_t(VrHand::Left)];
-    VrMeleeDefence defence;
-    defence.tracked=true;
-    defence.head=head.position;
-    defence.right=hand.position;
-    defence.hasLeft=left.isActive;
-    if (defence.hasLeft) defence.left=handInGame(left).position;
-    m_meleeSwing->defence(defence);
-    bool manual=m_weaponHand->blade() && !m_weaponHand->bladeIsAutomatic();
-    if (manual)
-      hand=m_meleeSwing->track(m_weaponHand->meleeTarget(),m_gameCameraPose,
-        m_weaponHand->bladeProfile(),m_weaponHand->leftHandOnWeapon(),dt);
-    auto visual=hand;
-    if (manual) visual.position=visual.position+m_meleeSwing->correction();
-    m_weaponHand->setMeleePose(manual ? &visual : nullptr);
     VrMeleeHit hit = m_meleeSwing->update(&hand, m_weaponHand->blade(), m_weaponHand->bladeIsAutomatic(),
       charged, head, m_gameCameraPose, dt);
 
@@ -2383,15 +2365,8 @@ namespace dxvk {
       }
     }
 
-    float received=m_meleeSwing->incomingPulse();
-    float pulse=std::max(received,manual ? m_meleeSwing->pulse() : 0.f);
-    if (hit.count || pulse>0) {
-      if (hit.power) pulse=MeleePowerHaptic;
-      else if (!pulse) pulse=MeleeHitHaptic;
-      m_backend.applyHaptic(VrHand::Right,pulse,MeleeHapticDuration);
-      if ((manual && m_weaponHand->leftHandOnWeapon()) || (received>0 && left.isActive))
-        m_backend.applyHaptic(VrHand::Left,.72f*pulse,MeleeHapticDuration);
-    }
+    if (hit.count)
+      m_backend.applyHaptic(VrHand::Right, hit.power ? MeleePowerHaptic : MeleeHitHaptic, MeleeHapticDuration);
 
     if (m_powerCharge.charging())
       m_chargeRing->show(vrComputeChargeRingPose(right, input.headPose), m_powerCharge.fill(), m_powerCharge.charged());
@@ -2408,8 +2383,7 @@ namespace dxvk {
       return;
 
     int32_t type = -1;
-    auto equippedForm=VrWeaponDrawn::equippedWeapon(type);
-    bool equipped=equippedForm!=nullptr;
+    bool equipped = VrWeaponDrawn::equippedWeapon(type) != nullptr;
 
     // No fist strikes while a script disabled fighting, nor while swimming:
     // the game refuses every attack in the water
@@ -2461,8 +2435,6 @@ namespace dxvk {
         ? vrIsFist(controller.fingerCurl)
         : input.actions.isPressed(grips[i]);
       fists[i].bare   = bare[i];
-      if (wornOnFist && out && i==uint32_t(VrHand::Right) && m_weaponHand)
-        fists[i].worn=m_weaponHand->wornEdge(equippedForm);
     }
 
     std::array<uint32_t, VrHandCount> hits = m_meleeSwing->updateFists(fists, out, m_gameCameraPose, dt);
@@ -3524,7 +3496,7 @@ namespace dxvk {
     const VrPose* head = m_hasHeadPose ? &m_headPose : nullptr;
 
     // The health bar and compass, with the action points and ammunition
-    // below them, while the back of the right hand is looked at. They are
+    // below them, while the inside of the right wrist is looked at. They are
     // stacked in pixels, so that each part is copied without scaling.
     RECT health = interfaceToPixels(crops.wrist, scale, desc);
     RECT weapon = interfaceToPixels(crops.actionPoints, scale, desc);
@@ -3547,7 +3519,7 @@ namespace dxvk {
         wristMetresPerPixel, wristPose, m_wristTexture);
 
       if (m_wristShown && !m_loggedWrist) {
-        Logger::info("VR: The back of the right hand is looked at, the health bar, compass, action points and ammunition are shown on it");
+        Logger::info("VR: The inside of the right wrist is looked at, the health bar, compass, action points and ammunition are shown on it");
         m_loggedWrist = true;
       }
     } else {

@@ -1,4 +1,3 @@
-#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -142,63 +141,6 @@ namespace dxvk {
     }
   }
 
-
-  float VrMeleeObjectHit::barrier(uint8_t* player, const VrSegment& ray, bool& movable, uintptr_t target) {
-    uint8_t* cell  = reinterpret_cast<GetPartFn>(VrGame::RefGetParentCell)(player, nullptr);
-    uint8_t* world = cell ? reinterpret_cast<GetPartFn>(VrGame::CellGetWorld)(cell, nullptr) : nullptr;
-
-    if (!world)
-      return 1.f;
-
-    uint32_t playerFilter = 0;
-    reinterpret_cast<GetFilterFn>(VrGame::GetCollisionFilter)(player, nullptr, &playerFilter);
-
-    // The grab's rays: the item pick layer, which meets clutter, statics
-    // and bodies, and the player's group, which skips the player and what
-    // the hands hold
-    uint32_t group     = playerFilter >> VrGame::FilterGroupShift;
-    uint32_t rayFilter = (group << VrGame::FilterGroupShift) | VrGame::LayerItemPick;
-
-      alignas(16) uint8_t pick[VrGame::PickDataSize];
-      VrVector3 length = ray.b - ray.a;
-
-      if (vrLength(length) <= 0.0f)
-        return 1.f;
-
-      reinterpret_cast<PickConstructFn>(VrGame::PickDataConstruct)(pick, nullptr);
-      reinterpret_cast<PickSetFilterFn>(VrGame::PickDataSetFilter)(pick, nullptr, rayFilter);
-      reinterpret_cast<PickSetPointFn>(VrGame::PickDataSetFrom)(pick, nullptr, &ray.a);
-      reinterpret_cast<PickSetPointFn>(VrGame::PickDataSetLength)(pick, nullptr, &length);
-
-      if (!virtualFunction<PickObjectFn>(world, VrGame::WorldPickObjectSlot)(world, nullptr, pick))
-        return 1.f;
-
-      uint8_t* body = reinterpret_cast<PickGetBodyFn>(VrGame::PickDataGetRigidBody)(pick, nullptr);
-
-      if (!body)
-        return 1.f;
-
-      // Actors are hit by the bones the striker touches, not here
-      uint8_t* object = reinterpret_cast<ObjectForBodyFn>(VrGame::CollisionObjectForBody)(body);
-      uint8_t* scene  = object ? readField<uint8_t*>(object, VrGame::CollisionSceneObject) : nullptr;
-      uint8_t* ref    = scene ? reinterpret_cast<FindReferenceFn>(VrGame::FindReferenceFor3D)(scene) : nullptr;
-
-      if (target) return uintptr_t(ref)==target ?
-        std::clamp(readField<float>(pick,VrGame::PickDataHitFraction),0.f,1.f) : 1.f;
-      if (ref && virtualFunction<IsActorFn>(ref, VrGame::RefIsActorSlot)(ref, nullptr))
-        return 1.f;
-
-
-      // Loose objects are pushed by the blade bodies. Keep native impact
-      // sounds and object damage, but don't pin the blade against clutter.
-      auto motion=readField<uint8_t>(body,VrGame::BodyMotionType);
-      if ((motion>=VrGame::MotionDynamic && motion<=VrGame::MotionBoxInertia) ||
-          motion==VrGame::MotionThinBoxInertia) {
-        movable=true;
-        return 1.f;
-      }
-      return std::clamp(readField<float>(pick,VrGame::PickDataHitFraction),0.f,1.f);
-  }
 
   bool VrMeleeObjectHit::cast(uint8_t* player, Strike& strike) {
     uint8_t* cell  = reinterpret_cast<GetPartFn>(VrGame::RefGetParentCell)(player, nullptr);

@@ -255,24 +255,31 @@ float sunVisibility(float3 world) {
     // D3D9 raster centres lie on integers. WRAP keeps PCF continuous
     // through the modulo seam. Never mix a stale neighbouring page.
     float2 texel=frac(q*0.25)/sunlight.y;
-    float2 f=frac(texel);
-    float2 baseUV=(floor(texel)+0.5)*sunlight.y;
-    float2 stepUV=float2(sunlight.y,0);
-    float2 next=step(1.0-4.0*sunlight.y,frac(q));
-    [branch] if (any(next>0)) {
-        f.x*=resident(page+float2(next.x,0));
-        f.y*=resident(page+float2(0,next.y));
-        if (resident(page+next)<0.5) f=0;
+    // Quadratic B-spline PCF, separable weights on nine depth comparisons.
+    // Continuous weights across texel boundaries avoid a moving stair step.
+    float2 centre=floor(texel+0.5);
+    float2 t=texel-centre;
+    float3 wx=float3(0.5*(0.5-t.x)*(0.5-t.x),0.75-t.x*t.x,0.5*(0.5+t.x)*(0.5+t.x));
+    float3 wy=float3(0.5*(0.5-t.y)*(0.5-t.y),0.75-t.y*t.y,0.5*(0.5+t.y)*(0.5+t.y));
+    float edge=0.25/sunlight.y;
+    float2 lo=floor(texel/edge)*edge;
+    float2 hi=lo+edge-1;
+    float2 dir=step(hi,centre)-step(centre,lo);
+    float2 lower=centre-1, upper=centre+1;
+    [branch] if (any(dir!=0)) {
+        float2 valid=float2(resident(page+float2(dir.x,0)),resident(page+float2(0,dir.y)));
+        if (resident(page+dir)<0.5) valid=0;
+        lower=lerp(max(lower,lo),lower,valid);
+        upper=lerp(min(upper,hi),upper,valid);
     }
-    float4 depths;
-    depths.x = tex2Dlod(sunAtlas,float4(baseUV,0,0)).r;
-    depths.y = tex2Dlod(sunAtlas,float4(baseUV+stepUV.xy,0,0)).r;
-    depths.z = tex2Dlod(sunAtlas,float4(baseUV+stepUV.yx,0,0)).r;
-    depths.w = tex2Dlod(sunAtlas,float4(baseUV+stepUV.xx,0,0)).r;
-    // A half-texel depth ramp prevents quantisation near the receiver
-    // from repeatedly flipping a sample between lit and shadowed.
-    float4 shadowed = saturate((receiver.xxxx-depths)*lightBias.z);
-    float shade=lerp(lerp(shadowed.x,shadowed.y,f.x),lerp(shadowed.z,shadowed.w,f.x),f.y);
+    float shade=0;
+    [unroll] for (int j=0;j<3;++j) {
+        [unroll] for (int i=0;i<3;++i) {
+            float2 tap=clamp(centre+float2(i-1,j-1),lower,upper);
+            float z=tex2Dlod(sunAtlas,float4((tap+0.5)*sunlight.y,0,0)).r;
+            shade+=wx[i]*wy[j]*saturate((receiver-z)*lightBias.z);
+        }
+    }
     return 1-sunlight.x*shade;
 }
 

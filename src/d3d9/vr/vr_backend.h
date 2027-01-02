@@ -79,7 +79,7 @@ namespace dxvk {
     Menu,
     /// HUD messages, objectives and subtitles, in front of the head
     HudHead,
-    /// Health bar and compass, on the back of the right hand
+    /// Health bar and compass, on the inside of the right wrist
     HudWrist,
     /// Interaction prompt, at the fingertip nearest the target
     HudPrompt,

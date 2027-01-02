@@ -245,10 +245,6 @@ namespace dxvk {
       return m_corrections[uint32_t(hand)].valid && held.fitted ? &held.fingers : nullptr;
     }
 
-    void bladeBodies(uint8_t* player,const VrVector3& base,const VrVector3& tip,float dt);
-    bool bladeContact(uintptr_t target,uint32_t id,VrVector3 point,VrVector3 velocity,float dt,bool drag);
-    enum class BladeReaction { None, Step, Fall };
-    BladeReaction bladePush(uintptr_t target, uint32_t id, VrVector3 velocity, bool heavy, bool limbMoved=false);
   private:
 
     struct HandInput {
